@@ -1,0 +1,15 @@
+{
+  "name": "t3code-deployment",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "engines": { "node": "26.15.1" },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "check": "cd t3code && PATH=\"$PWD/node_modules/.bin:$PATH\" effect-tsgo vp check apps/server/src apps/web/src packages",
+    "test": "cd t3code && node_modules/.bin/vp test run apps/server/src/speech/CloudSpeech.test.ts apps/server/src/speech/http.test.ts apps/server/src/policy/ManagedPolicy.test.ts packages/contracts/src/server.test.ts packages/contracts/src/speech.test.ts apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx",
+    "build:web": "cd t3code/apps/web && node --run build",
+    "build:cli": "cd t3code/apps/server && node --run build:bundle",
+    "build": "node --run build:web && node --run build:cli && node scripts/bundle.mjs",
+    "start": "node t3code/apps/server/dist/bin.mjs"
+  }
+}

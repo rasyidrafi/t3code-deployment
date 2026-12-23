@@ -1,0 +1,12 @@
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index e6aa95ec..c2d9227f 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -449,7 +449,6 @@ export default defineConfig(({ command, mode }) => {
+             packageManifests: [
+               { bundle: "web", path: new URL("./package.json", import.meta.url) },
+               { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
+-              { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
+             ],
+           }),
+       tanstackRouter({ autoCodeSplitting: true }),
