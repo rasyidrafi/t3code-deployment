@@ -10,6 +10,6 @@
     "build:web": "cd t3code/apps/web && node --run build",
     "build:cli": "cd t3code/apps/server && node --run build:bundle",
     "build": "node --run build:web && node --run build:cli && node scripts/bundle.mjs",
-    "start": "node t3code/apps/server/dist/bin.mjs"
+    "start": "node --env-file-if-exists=t3code/.env t3code/apps/server/dist/bin.mjs"
   }
 }

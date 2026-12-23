@@ -8,7 +8,7 @@ index fc67dcef..e8f2505b 100644
  # T3CODE_MOBILE_OTLP_TRACES_TOKEN=xaat-...
 +
 +# Optional runtime environment variable for the T3 server (OpenAI dictation only).
-+# T3_OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe
++T3_OPENAI_TRANSCRIPTION_MODEL=codex/codex-transcribe
 diff --git a/apps/server/src/policy/fixtures/current.json b/apps/server/src/policy/fixtures/current.json
 index 1a87979a..6f9e9ff7 100644
 --- a/apps/server/src/policy/fixtures/current.json

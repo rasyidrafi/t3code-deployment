@@ -1,0 +1,114 @@
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+index 26d1c2e0..028259de 100644
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -4,6 +4,7 @@
+   "short_name": "T3 Code",
+   "start_url": "/",
+   "scope": "/",
++  "display_override": ["window-controls-overlay"],
+   "display": "standalone",
+   "background_color": "#161616",
+   "theme_color": "#161616",
+diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
+index 1f4491f5..2b5a5313 100644
+--- a/apps/web/src/appInit.tsx
++++ b/apps/web/src/appInit.tsx
+@@ -291,8 +291,8 @@ export function startAppServices(): AppRouter {
+ 
+   if (isElectron) {
+     syncDocumentElectronPlatformClasses(navigator.platform);
+-    syncDocumentWindowControlsOverlayClass();
+   }
++  syncDocumentWindowControlsOverlayClass();
+ 
+   syncDocumentPinchZoomAttribute();
+   installDesktopPasteAsText(window.desktopBridge, window);
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index efa63731..5b9d1578 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -202,6 +202,7 @@ import {
+ } from "@t3tools/client-runtime/state/runtime";
+ import { AsyncResult } from "effect/reactivity";
+ import { isElectron } from "../env";
++import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
+ import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
+ import { formatAssistantCitationForComposer } from "../composer-logic";
+ import {
+@@ -609,6 +610,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
+   shell?.worktreePath ?? null;
+ 
+ export default function ChatView(props: ChatViewProps) {
++  const hasTitleBar = useNativeTitlebarHeight() > 0 || isElectron;
+   const gt = useGT();
+   const messages = useMessages();
+   const {
+@@ -4168,7 +4170,7 @@ export default function ChatView(props: ChatViewProps) {
+             data-chat-header
+             className={cn(
+               "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+-              isElectron
++              hasTitleBar
+                 ? cn(
+                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
+                     reserveTitleBarControlInset &&
+@@ -4179,7 +4181,7 @@ export default function ChatView(props: ChatViewProps) {
+               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+             )}
+           >
+-            {isElectron && rightPanelControlsAtRoot ? (
++            {hasTitleBar && rightPanelControlsAtRoot ? (
+               <span
+                 aria-hidden
+                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 82b390b9..0eefede6 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -76,6 +76,7 @@ import {
+ } from "react";
+ 
+ import { isElectron } from "~/env";
++import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
+ import type { DesktopPreviewOverlay } from "~/previewStateStore";
+ import { linkedThreadTitle } from "~/linkedThreadSurface";
+ import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
+@@ -1298,7 +1299,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+   const gt = useGT();
+   const messages = useMessages();
+   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
+-  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
++  const hasTitleBar = useNativeTitlebarHeight() > 0 || isElectron;
++  const ownsDesktopTitleBar = hasTitleBar && props.mode === "inline";
+   const browserProfiles = useBrowserDefaults().profiles;
+   const { resolvedTheme } = useTheme();
+   const tabListRef = useRef<HTMLDivElement>(null);
+diff --git a/apps/web/src/components/WorkspacePageHeader.tsx b/apps/web/src/components/WorkspacePageHeader.tsx
+index 9c4f455f..257611f8 100644
+--- a/apps/web/src/components/WorkspacePageHeader.tsx
++++ b/apps/web/src/components/WorkspacePageHeader.tsx
+@@ -1,6 +1,7 @@
+ import type { ComponentPropsWithoutRef } from "react";
+ 
+ import { cn } from "../lib/utils";
++import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
+ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
+ 
+ export function WorkspacePageHeader({
+@@ -12,12 +13,13 @@ export function WorkspacePageHeader({
+   readonly electron?: boolean;
+   readonly reserveNativeControls?: boolean;
+ }) {
++  const overlay = useNativeTitlebarHeight() > 0 && !electron;
+   return (
+     <header
+       className={cn(
+         "flex h-[var(--workspace-topbar-height)]! min-h-[var(--workspace-topbar-height)]! max-h-[var(--workspace-topbar-height)]! shrink-0 items-center gap-3 pl-(--workspace-gutter-start) pr-(--workspace-gutter-end) [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left,padding-right] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+-        electron && "drag-region",
+-        reserveNativeControls && "wco:pr-(--workspace-native-controls-inset)",
++        (electron || overlay) && "drag-region",
++        (reserveNativeControls || overlay) && "wco:pr-(--workspace-native-controls-inset)",
+         COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+         className,
+       )}
