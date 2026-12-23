@@ -7,6 +7,17 @@ if (process.platform !== 'linux' || !process.report.getReport().header.glibcVers
   throw new Error('Build on Linux with glibc');
 const server = 't3code/apps/server';
 const dependencies = JSON.parse(fs.readFileSync(server + '/package.json')).dependencies;
+const version = execFileSync(process.execPath, [server + '/dist/bin.mjs', '--version'], { encoding: 'utf8' }).trim();
+const match = /^t3 v(\d+\.\d+\.\d+)-c\.[1-9]\d*$/.exec(version);
+if (!match) throw new Error('Build a community version (X.Y.Z-c.N) before packaging.');
+const ref = 'refs/tags/v' + match[1];
+const refs = execFileSync('git', ['ls-remote', '--exit-code', 'https://github.com/pingdotgg/t3code.git',
+  ref, ref + '^{}'], { encoding: 'utf8', timeout: 30_000 }).trim().split('\n');
+const upstream = (refs.find(line => line.endsWith('\t' + ref + '^{}')) ?? refs[0]).split('\t')[0];
+const pin = execFileSync('git', ['rev-parse', ':t3code'], { encoding: 'utf8' }).trim();
+const checkout = execFileSync('git', ['-C', 't3code', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+if (checkout !== pin || pin !== upstream)
+  throw new Error(`Community build ${version} must use the official stable tag v${match[1]}.`);
 const stage = fs.mkdtempSync(path.resolve('.archive-'));
 const asset = path.resolve('t3-linux-' + process.arch + '.tar.gz');
 try {
