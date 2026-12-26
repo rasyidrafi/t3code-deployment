@@ -35,7 +35,10 @@ in Voice settings. Set `T3_OPENAI_TRANSCRIPTION_MODEL` in the server process env
 to override the example environment’s `codex/codex-transcribe`, e.g. `T3_OPENAI_TRANSCRIPTION_MODEL=whisper-1 pnpm start`.
 
 For a Linux glibc release, run `APP_VERSION=0.1.18-c.3 pnpm run build` in a clean checkout using the public example
-environment, then run `node scripts/archive.mjs`. The archive task requires the
+environment, then run `node scripts/archive.mjs`. For upgrades, extract the previous
+trusted release and run `T3_PREVIOUS_CLIENT=/path/to/previous/client node scripts/archive.mjs`
+instead. This keeps the previous frontend’s hashed JS/CSS chunks available to open tabs
+without replacing the new entry point. Reload the tab to enable new UI features. The archive task requires the
 submodule pin to match the exact official stable tag, never a nightly or branch tip.
 Publish the resulting
 `t3-linux-<arch>.tar.gz` as a regular GitHub release tagged

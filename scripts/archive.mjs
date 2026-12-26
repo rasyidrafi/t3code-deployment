@@ -22,6 +22,26 @@ const stage = fs.mkdtempSync(path.resolve('.archive-'));
 const asset = path.resolve('t3-linux-' + process.arch + '.tar.gz');
 try {
   fs.cpSync(server + '/dist', stage, { recursive: true, filter: file => !file.endsWith('.map') });
+  // A tab opened before the upgrade may still request lazy chunks by their old hash.
+  // Keep one generation only; never replace the new entry point or current assets.
+  const previousClient = process.env.T3_PREVIOUS_CLIENT;
+  if (previousClient) {
+    const assets = path.join(previousClient, 'assets');
+    const previousManifest = path.join(previousClient, 'compat-assets.json');
+    const inherited = new Set(fs.existsSync(previousManifest)
+      ? JSON.parse(fs.readFileSync(previousManifest, 'utf8')) : []);
+    const retained = [];
+    for (const entry of fs.readdirSync(assets, { withFileTypes: true })) {
+      const name = entry.name;
+      if (!entry.isFile() || inherited.has(name) || !/-[\w-]{8}\.(js|css)$/.test(name)) continue;
+      const target = path.join(stage, 'client', 'assets', name);
+      if (fs.existsSync(target)) continue;
+      fs.copyFileSync(path.join(assets, name), target, fs.constants.COPYFILE_EXCL);
+      retained.push(name);
+    }
+    fs.writeFileSync(path.join(stage, 'client', 'compat-assets.json'), JSON.stringify(retained));
+    console.log(`Retained ${retained.length} previous client assets`);
+  }
   fs.copyFileSync('t3code/LICENSE', stage + '/LICENSE');
   // Retain pnpm's per-package dependency boundaries, without its workspace links or caches.
   const store = fs.realpathSync('t3code/node_modules/.pnpm');
