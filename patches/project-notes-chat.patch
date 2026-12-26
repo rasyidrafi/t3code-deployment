@@ -2,7 +2,12 @@ diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/co
 index 82fb81fc8b..f7c7b78a17 100644
 --- a/apps/web/src/components/ChatView.browser.test.tsx
 +++ b/apps/web/src/components/ChatView.browser.test.tsx
-@@ -1263,6 +1263,28 @@ it("opening the right panel keeps the chat on screen", async () => {
+@@ -1,3 +1,4 @@
++import "~/index.css";
+ import {
+   scopeProjectRef,
+   scopeThreadRef,
+@@ -1263,6 +1264,39 @@ it("opening the right panel keeps the chat on screen", async () => {
    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
  });
  
@@ -16,8 +21,10 @@ index 82fb81fc8b..f7c7b78a17 100644
 +  const composer = page.getByTestId("composer-editor");
 +  await expect.element(composer).toBeVisible();
 +  await composer.fill("Please check:");
-+  await page.getByRole("button", { name: "Open project notes" }).click();
++  const openNotes = page.getByRole("button", { name: "Open project notes" });
++  await openNotes.click();
 +  await expect.element(page.getByRole("button", { name: "New note" })).toBeVisible();
++  await expect.element(openNotes).not.toBeInTheDocument();
 +  await page.getByRole("button", { name: "Save to Notes" }).last().click();
 +  await expect.element(page.getByText("Saved to Notes")).toBeVisible();
 +  await page.getByRole("button", { name: /Answer 0 for thread-notes/ }).click();
@@ -26,6 +33,15 @@ index 82fb81fc8b..f7c7b78a17 100644
 +  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toContain(content));
 +  await vi.waitFor(() => expect(composer.element().textContent).toContain(content));
 +  expect(readComposerDraftPrompt(ref)).toContain("Please check:\n\n" + content);
++  const editor = page.getByRole("textbox", { name: "Note Markdown" });
++  const savedHeight = editor.element().getBoundingClientRect().height;
++  await editor.fill(`${content} Edited`);
++  await expect.element(page.getByRole("button", { name: "Save now" })).toBeVisible();
++  expect(editor.element().getBoundingClientRect().height).toBe(savedHeight);
++  expect(getComputedStyle(editor.element()).boxShadow).toBe("none");
++  expect(getComputedStyle(editor.element()).outlineStyle).toBe("none");
++  await page.getByRole("button", { name: "Toggle right panel" }).click();
++  await expect.element(openNotes).toBeVisible();
 +});
 +
  it("leaves a deleted thread's link when the environment has no other threads", async () => {
