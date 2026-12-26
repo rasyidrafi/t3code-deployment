@@ -1,5 +1,5 @@
 diff --git a/.env.example b/.env.example
-index fc67dcef..9cc25098 100644
+index fc67dcef94..9cc25098c8 100644
 --- a/.env.example
 +++ b/.env.example
 @@ -29,3 +29,6 @@ T3CODE_RELAY_URL=https://relay.t3.codes
@@ -10,10 +10,10 @@ index fc67dcef..9cc25098 100644
 +# Optional runtime environment variable for the T3 server (OpenAI dictation only).
 +T3_OPENAI_TRANSCRIPTION_MODEL=codex/codex-transcribe
 diff --git a/apps/server/src/policy/fixtures/current.json b/apps/server/src/policy/fixtures/current.json
-index 667b5e28..27acc00f 100644
+index b827117448..06b6fb8903 100644
 --- a/apps/server/src/policy/fixtures/current.json
 +++ b/apps/server/src/policy/fixtures/current.json
-@@ -64,6 +64,7 @@
+@@ -65,6 +65,7 @@
      "mcpServers": { "value": {}, "locked": true },
      "newWorktreesStartFromOrigin": { "value": true, "locked": true },
      "offeredSourceControlProviders": { "value": {}, "locked": true },
@@ -22,10 +22,10 @@ index 667b5e28..27acc00f 100644
      "projectSettingsFolded": { "value": false, "locked": true },
      "promptSuggestionsEnabled": { "value": true, "locked": true },
 diff --git a/apps/server/src/speech/CloudSpeech.test.ts b/apps/server/src/speech/CloudSpeech.test.ts
-index 139ccebb..8e64ceca 100644
+index 2a4ca5e09f..38d114cad1 100644
 --- a/apps/server/src/speech/CloudSpeech.test.ts
 +++ b/apps/server/src/speech/CloudSpeech.test.ts
-@@ -300,6 +300,47 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
+@@ -310,6 +310,47 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
    }),
  );
  
@@ -74,7 +74,7 @@ index 139ccebb..8e64ceca 100644
    Effect.gen(function* () {
      const upstream = vi.fn<typeof fetch>();
 diff --git a/apps/server/src/speech/CloudSpeech.ts b/apps/server/src/speech/CloudSpeech.ts
-index ba1288e6..7096a51a 100644
+index 0314c81515..f565096db4 100644
 --- a/apps/server/src/speech/CloudSpeech.ts
 +++ b/apps/server/src/speech/CloudSpeech.ts
 @@ -245,7 +245,9 @@ function audioBody(
@@ -88,7 +88,7 @@ index ba1288e6..7096a51a 100644
    if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
    for (const term of speechRecognitionWords(
      options.speechHints,
-@@ -295,6 +297,7 @@ export class CloudSpeech extends Context.Service<
+@@ -298,6 +300,7 @@ export class CloudSpeech extends Context.Service<
      readonly setKey: (
        provider: CloudSpeechProvider,
        key: Redacted.Redacted<string> | SecretReference | null,
@@ -96,7 +96,7 @@ index ba1288e6..7096a51a 100644
      ) => Effect.Effect<void, ServerSettingsError>;
      readonly transcribe: (
        provider: CloudSpeechProvider,
-@@ -783,8 +786,11 @@ export const layer = Layer.effect(
+@@ -786,8 +789,11 @@ export const layer = Layer.effect(
      const setKey = Effect.fn("CloudSpeech.setKey")(function* (
        provider: CloudSpeechProvider,
        key: Redacted.Redacted<string> | SecretReference | null,
@@ -108,9 +108,9 @@ index ba1288e6..7096a51a 100644
          cloudSpeechCredentials: {
            [provider]: Redacted.isRedacted(key) ? Redacted.value(key) : (key ?? ""),
          },
-@@ -798,7 +804,8 @@ export const layer = Layer.effect(
+@@ -801,7 +807,8 @@ export const layer = Layer.effect(
          model?: string,
-         encoding: SpeechAudioEncoding = "float32",
+         encoding: SpeechAudioEncoding | "m4a" = "float32",
        ) {
 -        const source = (yield* credentials)[provider];
 +        const snapshot = yield* settings.getSettings;
@@ -118,10 +118,10 @@ index ba1288e6..7096a51a 100644
          if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
          if (provider === "openrouter" && (!model || !isModelId(model)))
            return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
-@@ -826,7 +833,11 @@ export const layer = Layer.effect(
-           (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
-         );
-         const audio = encodeSpeechWav(wavInput).buffer;
+@@ -842,7 +849,11 @@ export const layer = Layer.effect(
+             `dictation.${format}`,
+             { type: format === "m4a" ? "audio/mp4" : "audio/wav" },
+           );
 -        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
 +        const url =
 +          provider === "openai" && snapshot.openaiSpeechBaseUrl
@@ -130,8 +130,8 @@ index ba1288e6..7096a51a 100644
 +        const request = HttpClientRequest.post(url).pipe(
            authorize(provider, key),
            provider === "openrouter"
-             ? openRouterBody(model!, audio, language)
-@@ -837,8 +848,13 @@ export const layer = Layer.effect(
+             ? openRouterBody(model!, audio, language, format)
+@@ -853,8 +864,13 @@ export const layer = Layer.effect(
          const unavailable = (cause: unknown) =>
            new CloudSpeechError({ provider, reason: "unavailable", cause });
          // A catalog fetch or vault lookup may have outlived the credential it started with.
@@ -148,10 +148,10 @@ index ba1288e6..7096a51a 100644
              provider,
              reason: current ? "key-changed" : "missing-key",
 diff --git a/apps/server/src/speech/http.test.ts b/apps/server/src/speech/http.test.ts
-index 5b284dda..ff6d6cd9 100644
+index 497c3235b2..21584ab612 100644
 --- a/apps/server/src/speech/http.test.ts
 +++ b/apps/server/src/speech/http.test.ts
-@@ -396,9 +396,9 @@ effectIt.effect(
+@@ -410,9 +410,9 @@ effectIt.effect(
                  return { openai: stored, xai: false };
                }),
              models: Effect.succeed([{ id: "acme/transcribe-1", name: "Acme Transcribe" }]),
@@ -163,7 +163,7 @@ index 5b284dda..ff6d6cd9 100644
                  stored =
                    provider === "openai" &&
                    Redacted.isRedacted(key) &&
-@@ -449,12 +449,20 @@ effectIt.effect(
+@@ -463,12 +463,20 @@ effectIt.effect(
          Effect.promise(() =>
            handler(new Request(`http://localhost/api/voice/cloud/${path}`, init), context),
          );
@@ -185,7 +185,7 @@ index 5b284dda..ff6d6cd9 100644
        expect(yield* Effect.promise(() => saved.text())).toBe("");
        const keys = yield* call("keys");
        expect(yield* Effect.promise(() => keys.json())).toEqual({
-@@ -480,7 +488,7 @@ effectIt.effect(
+@@ -494,7 +502,7 @@ effectIt.effect(
        expect(save).toHaveBeenCalledTimes(1);
        scopes.add(AuthProvidersManageScope);
        expect((yield* setReference(reference)).status).toBe(204);
@@ -195,10 +195,10 @@ index 5b284dda..ff6d6cd9 100644
        expect(save).toHaveBeenCalledTimes(2);
        const failed = yield* call("openai/transcribe", {
 diff --git a/apps/server/src/speech/http.ts b/apps/server/src/speech/http.ts
-index 13aa517a..b8b22726 100644
+index d03ee3416b..24413d2941 100644
 --- a/apps/server/src/speech/http.ts
 +++ b/apps/server/src/speech/http.ts
-@@ -303,7 +303,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
+@@ -326,7 +326,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
              yield* requireEnvironmentScope(scope);
            }
            yield* cloud
@@ -208,7 +208,7 @@ index 13aa517a..b8b22726 100644
          }),
        )
 diff --git a/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx b/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
-index 61b3c325..397ea95a 100644
+index 61e1235e1d..cbb05f9116 100644
 --- a/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
 +++ b/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
 @@ -142,7 +142,11 @@ it("enables the chosen provider only after a successful setup", async () => {
@@ -238,18 +238,18 @@ index 61b3c325..397ea95a 100644
    );
  });
 diff --git a/apps/web/src/components/settings/CloudVoiceConfiguration.tsx b/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
-index 50b9feed..2c0c3690 100644
+index d5d63b12c9..982ea2fd2d 100644
 --- a/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
 +++ b/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
-@@ -16,6 +16,7 @@ import {
-   AuthProvidersManageScope,
-   AuthSettingsWriteScope,
+@@ -24,6 +24,7 @@ import {
+ } from "@t3tools/contracts/settingsSecretValue";
+ import {
    CloudSpeechApiKey,
 +  OpenAiSpeechBaseUrl,
    DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
    CLOUD_SPEECH_LABELS,
    CLOUD_SPEECH_PROVIDER_NAMES,
-@@ -76,6 +77,7 @@ export function useCloudRead<A, E>(
+@@ -81,6 +82,7 @@ export function useCloudRead<A, E>(
    if (current.prepared !== prepared) setCurrent(make(prepared));
    return [useAtomValue(current.atom), useAtomRefresh(current.atom)] as const;
  }
@@ -257,7 +257,7 @@ index 50b9feed..2c0c3690 100644
  const isApiKey = Schema.is(CloudSpeechApiKey);
  type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
  
-@@ -197,6 +199,11 @@ export function CloudVoiceConfiguration({
+@@ -202,6 +204,11 @@ export function CloudVoiceConfiguration({
    const [busy, setBusy] = useState(false);
    const [error, setError] = useState("");
    const saved = AsyncResult.isSuccess(presence) ? presence.value?.[provider] : undefined;
@@ -269,7 +269,7 @@ index 50b9feed..2c0c3690 100644
    const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.[provider];
    const sources =
      canUseReferences &&
-@@ -225,8 +232,8 @@ export function CloudVoiceConfiguration({
+@@ -230,8 +237,8 @@ export function CloudVoiceConfiguration({
        reference.reference === credential.reference
      );
    const connected = canUse && prepared !== null;
@@ -280,7 +280,7 @@ index 50b9feed..2c0c3690 100644
    const keyReady = draft.trim() ? credential !== undefined : Boolean(saved);
    // The model is chosen in voice settings once OpenRouter is set up; it starts at the default.
    const destination = (): CloudDestination =>
-@@ -239,7 +246,10 @@ export function CloudVoiceConfiguration({
+@@ -244,7 +251,10 @@ export function CloudVoiceConfiguration({
          }
        : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
    const enable = () => chooseAudioDestination(destination());
@@ -292,7 +292,7 @@ index 50b9feed..2c0c3690 100644
  
    const saveKey = async (value: SettingsSecretValue | null, thenEnable: boolean) => {
      if (!connected || !canManage || busy) return;
-@@ -247,7 +257,9 @@ export function CloudVoiceConfiguration({
+@@ -252,7 +262,9 @@ export function CloudVoiceConfiguration({
      setBusy(true);
      try {
        const commit = thenEnable ? pendingCloudAudioChoice(destination()) : null;
@@ -303,7 +303,7 @@ index 50b9feed..2c0c3690 100644
        refresh();
        commit?.();
        close();
-@@ -348,7 +360,9 @@ export function CloudVoiceConfiguration({
+@@ -353,7 +365,9 @@ export function CloudVoiceConfiguration({
                ? gt`Everyone using ${{ name }} for dictation on ${{ environment: environment.label }} will lose access.`
                : active && !routed
                  ? gt`Anyone with dictation access to ${{ environment: environment.label }} can use this API key.`
@@ -314,7 +314,7 @@ index 50b9feed..2c0c3690 100644
            </DialogDescription>
          </DialogHeader>
          {!remove && (
-@@ -426,6 +440,30 @@ export function CloudVoiceConfiguration({
+@@ -431,6 +445,30 @@ export function CloudVoiceConfiguration({
                  }}
                >
                  {keyField}
@@ -345,7 +345,7 @@ index 50b9feed..2c0c3690 100644
                </form>
              ) : !saved ? (
                <p>
-@@ -438,6 +476,11 @@ export function CloudVoiceConfiguration({
+@@ -443,6 +481,11 @@ export function CloudVoiceConfiguration({
                  <T>This choice applies only to this device. Choose Off to stop sharing.</T>
                </p>
              )}
@@ -357,7 +357,7 @@ index 50b9feed..2c0c3690 100644
            </DialogPanel>
          )}
          {error && (
-@@ -480,8 +523,8 @@ export function CloudVoiceConfiguration({
+@@ -485,8 +528,8 @@ export function CloudVoiceConfiguration({
                  </Button>
                ) : null
              ) : editingKey ? (
@@ -369,10 +369,10 @@ index 50b9feed..2c0c3690 100644
              ) : saved && !active ? (
                <Button
 diff --git a/packages/client-runtime/src/voice-input/environment.ts b/packages/client-runtime/src/voice-input/environment.ts
-index 9ea7670d..0e34b388 100644
+index ef9ab12748..13da9450de 100644
 --- a/packages/client-runtime/src/voice-input/environment.ts
 +++ b/packages/client-runtime/src/voice-input/environment.ts
-@@ -130,6 +130,7 @@ export const setCloudSpeechKey = (
+@@ -137,6 +137,7 @@ export const setCloudSpeechKey = (
    prepared: PreparedConnection,
    provider: CloudSpeechProvider,
    key: SettingsSecretValue | null,
@@ -380,7 +380,7 @@ index 9ea7670d..0e34b388 100644
  ) =>
    request({
      group: "voice",
-@@ -140,7 +141,10 @@ export const setCloudSpeechKey = (
+@@ -147,7 +148,10 @@ export const setCloudSpeechKey = (
        client.setCloudKey({
          headers,
          params: { provider },
@@ -393,10 +393,10 @@ index 9ea7670d..0e34b388 100644
    });
  
 diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
-index 7f41dae0..35265dff 100644
+index a8677ce035..6cb61c01cf 100644
 --- a/packages/contracts/src/environmentHttp.ts
 +++ b/packages/contracts/src/environmentHttp.ts
-@@ -70,6 +70,7 @@ import {
+@@ -79,6 +79,7 @@ import {
  } from "./baseSchemas.ts";
  import {
    CloudSpeechApiKey,
@@ -404,7 +404,7 @@ index 7f41dae0..35265dff 100644
    CloudSpeechError,
    CloudSpeechKeys,
    CloudSpeechModelId,
-@@ -1036,6 +1037,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
+@@ -957,6 +958,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
          key: Schema.NullOr(
            Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
          ),
@@ -413,10 +413,10 @@ index 7f41dae0..35265dff 100644
        success: HttpApiSchema.NoContent,
        error: EnvironmentScopedOperationErrors,
 diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
-index f44d54b9..d6303455 100644
+index b71087de55..be0131c1b6 100644
 --- a/packages/contracts/src/settings.ts
 +++ b/packages/contracts/src/settings.ts
-@@ -65,6 +65,7 @@ import {
+@@ -66,6 +66,7 @@ import {
  import { PullRequestMergeMethod } from "./pullRequest.ts";
  import {
    CloudSpeechModelId,
@@ -424,7 +424,7 @@ index f44d54b9..d6303455 100644
    SpeechAcceleration,
    SpeechCorrectionCue,
    SpeechCustomWords,
-@@ -1515,6 +1516,7 @@ export const ServerSettings = Schema.Struct({
+@@ -1586,6 +1587,7 @@ export const ServerSettings = Schema.Struct({
    enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
    /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
    enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -432,7 +432,7 @@ index f44d54b9..d6303455 100644
    cloudSpeechCredentials: CloudSpeechCredentials.pipe(
      Schema.withDecodingDefault(
        Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
-@@ -2326,6 +2328,7 @@ export const ServerSettingsPatch = Schema.Struct({
+@@ -2398,6 +2400,7 @@ export const ServerSettingsPatch = Schema.Struct({
    requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
    enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
    enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
@@ -440,17 +440,17 @@ index f44d54b9..d6303455 100644
    cloudSpeechCredentials: Schema.optionalKey(
      Schema.Struct({
        openai: Schema.optionalKey(SettingsSecretValue),
-@@ -2493,6 +2496,8 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
- /** Clients choose approvals through the request that offered them. Theme tools validate their defaults. */
+@@ -2574,6 +2577,8 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
+  */
  export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
    Struct.omit([
 +    // Only setCloudKey may change the destination, together with a fresh credential.
 +    "openaiSpeechBaseUrl",
      "rememberCodexMcpToolApproval",
-     "defaultTheme",
-     "defaultThemeSetAt",
+     "telemetryTier",
+     "telemetryTierUpdatedAt",
 diff --git a/packages/contracts/src/speech.ts b/packages/contracts/src/speech.ts
-index 7a5dfc36..d2c0c355 100644
+index 7a5dfc3661..d2c0c35543 100644
 --- a/packages/contracts/src/speech.ts
 +++ b/packages/contracts/src/speech.ts
 @@ -9,6 +9,25 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(

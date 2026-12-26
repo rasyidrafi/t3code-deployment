@@ -34,7 +34,7 @@ if you do not already have that file. For OpenAI dictation, set the optional Bas
 in Voice settings. Set `T3_OPENAI_TRANSCRIPTION_MODEL` in the server process environment
 to override the example environment’s `codex/codex-transcribe`, e.g. `T3_OPENAI_TRANSCRIPTION_MODEL=whisper-1 pnpm start`.
 
-For a Linux glibc release, run `APP_VERSION=0.1.17-c.2 pnpm run build` in a clean checkout using the public example
+For a Linux glibc release, run `APP_VERSION=0.1.18-c.1 pnpm run build` in a clean checkout using the public example
 environment, then run `node scripts/archive.mjs`. The archive task requires the
 submodule pin to match the exact official stable tag, never a nightly or branch tip.
 Publish the resulting

@@ -1,5 +1,5 @@
 diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
-index 26d1c2e0..028259de 100644
+index 26d1c2e0d3..028259de0b 100644
 --- a/apps/web/public/manifest.webmanifest
 +++ b/apps/web/public/manifest.webmanifest
 @@ -4,6 +4,7 @@
@@ -11,7 +11,7 @@ index 26d1c2e0..028259de 100644
    "background_color": "#161616",
    "theme_color": "#161616",
 diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
-index 1f4491f5..2b5a5313 100644
+index 7d073b30d9..2acc5d52c3 100644
 --- a/apps/web/src/appInit.tsx
 +++ b/apps/web/src/appInit.tsx
 @@ -291,8 +291,8 @@ export function startAppServices(): AppRouter {
@@ -25,18 +25,18 @@ index 1f4491f5..2b5a5313 100644
    syncDocumentPinchZoomAttribute();
    installDesktopPasteAsText(window.desktopBridge, window);
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index efa63731..5b9d1578 100644
+index c2dc3f3c38..de62f5b0e4 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -202,6 +202,7 @@ import {
+@@ -213,6 +213,7 @@ import {
  } from "@t3tools/client-runtime/state/runtime";
- import { AsyncResult } from "effect/reactivity";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
  import { isElectron } from "../env";
 +import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
  import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
  import { formatAssistantCitationForComposer } from "../composer-logic";
  import {
-@@ -609,6 +610,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
+@@ -625,6 +626,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
    shell?.worktreePath ?? null;
  
  export default function ChatView(props: ChatViewProps) {
@@ -44,7 +44,7 @@ index efa63731..5b9d1578 100644
    const gt = useGT();
    const messages = useMessages();
    const {
-@@ -4168,7 +4170,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4217,7 +4219,7 @@ export default function ChatView(props: ChatViewProps) {
              data-chat-header
              className={cn(
                "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
@@ -53,7 +53,7 @@ index efa63731..5b9d1578 100644
                  ? cn(
                      "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
                      reserveTitleBarControlInset &&
-@@ -4179,7 +4181,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4228,7 +4230,7 @@ export default function ChatView(props: ChatViewProps) {
                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
              )}
            >
@@ -63,10 +63,10 @@ index efa63731..5b9d1578 100644
                  aria-hidden
                  className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
-index 82b390b9..0eefede6 100644
+index 0933370c41..13b31ef8bb 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx
 +++ b/apps/web/src/components/RightPanelTabs.tsx
-@@ -76,6 +76,7 @@ import {
+@@ -72,6 +72,7 @@ import {
  } from "react";
  
  import { isElectron } from "~/env";
@@ -74,7 +74,7 @@ index 82b390b9..0eefede6 100644
  import type { DesktopPreviewOverlay } from "~/previewStateStore";
  import { linkedThreadTitle } from "~/linkedThreadSurface";
  import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
-@@ -1298,7 +1299,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+@@ -1294,7 +1295,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
    const gt = useGT();
    const messages = useMessages();
    const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
@@ -85,7 +85,7 @@ index 82b390b9..0eefede6 100644
    const { resolvedTheme } = useTheme();
    const tabListRef = useRef<HTMLDivElement>(null);
 diff --git a/apps/web/src/components/WorkspacePageHeader.tsx b/apps/web/src/components/WorkspacePageHeader.tsx
-index 9c4f455f..257611f8 100644
+index 9c4f455ffe..257611f8d0 100644
 --- a/apps/web/src/components/WorkspacePageHeader.tsx
 +++ b/apps/web/src/components/WorkspacePageHeader.tsx
 @@ -1,6 +1,7 @@
