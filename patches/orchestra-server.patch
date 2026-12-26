@@ -1,0 +1,1344 @@
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index e6d9136..06a0eff 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -100,4 +100,6 @@ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+ import * as Ref from "effect/Ref";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "../orchestra/Sessions.ts";
+ import * as Schema from "effect/Schema";
+ import * as Stream from "effect/Stream";
+@@ -1599,4 +1601,5 @@ const make = Effect.gen(function* () {
+   const digest = yield* Digest.Digest;
+   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
++  const orchestraSql = yield* SqlClient.SqlClient;
+   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+@@ -3514,4 +3517,10 @@ const make = Effect.gen(function* () {
+                     ),
+               ),
++              Orchestra.admit(
++                orchestraSql,
++                scope.thread.threadId,
++                target.modelSelection,
++                threadManagement.hasReceipt(commandId),
++              ),
+             );
+           const taskEvent = result.storedEvents.find(
+@@ -4520,4 +4529,5 @@ export const layer: Layer.Layer<
+   | SecureRandom.SecureRandom
+   | Digest.Digest
++  | SqlClient.SqlClient
+   | ThreadManagementService.ThreadManagementService
+   | ThreadLaunchService.ThreadLaunchService
+diff --git a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
+index 160c20c..4ffa9d6 100644
+--- a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
++++ b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
+@@ -42,4 +42,5 @@ import * as ServerConfig from "../config.ts";
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+ import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
++import * as Orchestra from "../orchestra/Sessions.ts";
+ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+@@ -305,4 +306,37 @@ describe("orchestrator MCP toolkit", () => {
+             );
+ 
++        const disabled = yield* invoke("orchestra_configure", {});
++        expect(disabled.isError).toBe(true);
++        expect(JSON.stringify(disabled.content)).toContain("not enabled");
++        const toggle = (on: boolean) => Orchestra.toggle(parentThreadId, on);
++        yield* toggle(true);
++        expect((yield* invoke("delegate_task", { task: delegatedPrompt })).isError).toBe(true);
++        const model = { instanceId: codexInstanceId, model: codexModel, maxConcurrent: 1 };
++        const configured = yield* invoke("orchestra_configure", {
++          maxConcurrent: 1,
++          models: [model],
++        });
++        expect(configured.structuredContent).toMatchObject({
++          active: 0,
++          remaining: 1,
++          models: [{ ...model, remaining: 1 }],
++        });
++        expect(
++          (yield* invoke("orchestra_brief", { content: "Acceptance criteria" })).structuredContent,
++        ).toMatchObject({ revision: 1 });
++        expect(
++          (yield* invoke("orchestra_brief", { append: "\nReplay" })).structuredContent,
++        ).toMatchObject({ revision: 2 });
++        expect(
++          (yield* invoke("orchestra_board", { tasks: [{ id: "A", title: "Check replay" }] }))
++            .structuredContent,
++        ).toMatchObject({ summary: { pending: 1 } });
++        yield* toggle(false);
++        expect((yield* invoke("orchestra_team", {})).isError).toBe(true);
++        yield* toggle(true);
++        expect((yield* invoke("orchestra_brief", {})).structuredContent).toMatchObject({
++          content: "Acceptance criteria\nReplay",
++        });
++
+         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
+         const delegatedCall = yield* invoke("delegate_task", {
+@@ -437,4 +471,21 @@ describe("orchestrator MCP toolkit", () => {
+         ).toBe(true);
+ 
++        const running = yield* invoke("orchestra_team", { activeOnly: true });
++        expect(running.structuredContent).toMatchObject({
++          summary: { total: 1 },
++          workers: [{ threadId: delegated.childThreadId }],
++        });
++        expect((yield* invoke("orchestra_configure", {})).structuredContent).toMatchObject({
++          active: 1,
++          remaining: 0,
++          models: [{ active: 1, remaining: 0 }],
++        });
++        const full = yield* invoke("delegate_task", { task: "Rejected before launch" });
++        expect(JSON.stringify(full.content)).toContain("1/1");
++        expect(
++          (yield* invoke("orchestra_board", {
++            tasks: [{ id: "A", workerTaskIds: [delegated.taskId] }],
++          })).structuredContent,
++        ).toMatchObject({ tasks: [{ id: "A", title: "Check replay", status: "pending" }] });
+         const recordReadCountBefore = threadRecordReads.length;
+         const pendingStatusCall = yield* invoke("task_status", {
+@@ -744,4 +795,11 @@ describe("orchestrator MCP toolkit", () => {
+         const runReadsBeforeStatus = runReads.length;
+         const transferReadsBeforeStatus = transferReads.length;
++        expect((yield* invoke("orchestra_configure", {})).structuredContent).toMatchObject({
++          active: 0,
++          remaining: 1,
++        });
++        expect((yield* invoke("orchestra_board", {})).structuredContent).toMatchObject({
++          summary: { pending: 1 },
++        });
+         const threadRecordReadsBeforeStatus = threadRecordReads.length;
+         const statusAgain = yield* invoke("task_status", { taskId: delegated.taskId }).pipe(
+diff --git a/apps/server/src/mcp/toolkits/core.test.ts b/apps/server/src/mcp/toolkits/core.test.ts
+index 4aa4394..bdb47af 100644
+--- a/apps/server/src/mcp/toolkits/core.test.ts
++++ b/apps/server/src/mcp/toolkits/core.test.ts
+@@ -692,4 +692,40 @@ it.effect("a read-only client reads threads and is refused every write before it
+ });
+ 
++it.effect("Orchestra toggles only a top-level target, preserving its model", () => {
++  const childId = ThreadId.make("thread:orchestra-child");
++  const parent = McpToolAccessTestkit.liveThreadShell(threadId);
++  const child = {
++    ...McpToolAccessTestkit.liveThreadShell(childId, { activeRunId: null }),
++    lineage: {
++      rootThreadId: threadId,
++      parentThreadId: threadId,
++      relationshipToParent: "subagent" as const,
++    },
++  };
++  return Effect.gen(function* () {
++    const server = yield* McpServer.McpServer;
++    const configure = (args: Record<string, unknown>) =>
++      server
++        .callTool({ name: "t3_thread_configure", arguments: args })
++        .pipe(
++          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
++          Effect.provideService(McpSchema.McpServerClient, client),
++        );
++    expect((yield* configure({})).structuredContent).toMatchObject({ orchestrate: false });
++    const enabled = yield* configure({ orchestrate: true });
++    expect(enabled.structuredContent, JSON.stringify(enabled.content)).toMatchObject({
++      orchestrate: true,
++      modelSelection: parent.modelSelection,
++    });
++    expect((yield* configure({})).structuredContent).toMatchObject({ orchestrate: true });
++    expect(
++      declaredFailure(yield* configure({ threadId: childId, orchestrate: true })),
++    ).toMatchObject({ message: expect.stringContaining("parent") });
++    expect((yield* configure({ orchestrate: false })).structuredContent).toMatchObject({
++      orchestrate: false,
++    });
++  }).pipe(Effect.provide(layerThreadServer({ seedThreads: [parent, child] })));
++});
++
+ it.effect("only a full-access client may change a thread's own agent mode", () => {
+   const agentThreadId = ThreadId.make("agent-thread");
+diff --git a/apps/server/src/mcp/toolkits/orchestrator/handlers.ts b/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
+index 6eceaf6..75e22c5 100644
+--- a/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
++++ b/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
+@@ -1,2 +1,3 @@
++import * as Orchestra from "../../../orchestra/Sessions.ts";
+ import { OrchestratorMcpFailure } from "@t3tools/contracts";
+ import { OrchestratorToolkit } from "./tools.ts";
+@@ -8,5 +9,5 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
+ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+ import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+-import { readCaller } from "../../threadAccess.ts";
++import { readCaller, readThread } from "../../threadAccess.ts";
+ import * as McpInvocationContext from "../../McpInvocationContext.ts";
+ import * as McpToolAccess from "../../McpToolAccess.ts";
+@@ -35,4 +36,36 @@ const handlers = {
+     }),
+   ),
++  orchestra_configure: McpToolAccess.actsAsCaller((input) =>
++    Effect.gen(function* () {
++      const {
++        projection: { thread },
++      } = yield* readThread();
++      return yield* Orchestra.configure(thread, input);
++    }),
++  ),
++  orchestra_brief: McpToolAccess.actsAsCaller((input) =>
++    Effect.gen(function* () {
++      const {
++        projection: { thread },
++      } = yield* readThread();
++      return yield* Orchestra.brief(thread, input);
++    }),
++  ),
++  orchestra_board: McpToolAccess.actsAsCaller((input) =>
++    Effect.gen(function* () {
++      const {
++        projection: { thread },
++      } = yield* readThread();
++      return yield* Orchestra.board(thread, input);
++    }),
++  ),
++  orchestra_team: McpToolAccess.readsAsCaller((input) =>
++    Effect.gen(function* () {
++      const {
++        projection: { thread },
++      } = yield* readThread();
++      return yield* Orchestra.team(thread, input);
++    }),
++  ),
+   delegate_task: McpToolAccess.actsAsCaller((input) =>
+     Effect.gen(function* () {
+diff --git a/apps/server/src/mcp/toolkits/orchestrator/tools.ts b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
+index f1e2576..7b41aca 100644
+--- a/apps/server/src/mcp/toolkits/orchestrator/tools.ts
++++ b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
+@@ -1,2 +1,6 @@
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "../../../orchestra/Sessions.ts";
++import * as Documents from "../../../orchestra/Documents.ts";
++import * as Team from "../../../orchestra/Team.ts";
+ import {
+   OrchestratorMcpCapabilitiesInput,
+@@ -92,4 +96,62 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
+   .annotate(Tool.Idempotent, true);
+ 
++const OrchestraConfigureTool = Tool.make("orchestra_configure", {
++  description:
++    "Read this Orchestra session's limits and free slots with `{}`. Set `maxConcurrent` and `models` before the first `delegate_task`. Change limits or add models only at the user's request.",
++  parameters: Orchestra.ConfigureInput,
++  success: Orchestra.ConfigureResult,
++  failure: OrchestratorMcpFailure,
++  failureMode: "return",
++  dependencies: [...dependencies, SqlClient.SqlClient],
++})
++  .annotate(Tool.Title, "Configure Orchestra workers")
++  .annotate(Tool.Readonly, false)
++  .annotate(Tool.Destructive, true)
++  .annotate(Tool.Idempotent, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
++
++const OrchestraBriefTool = Tool.make("orchestra_brief", {
++  description:
++    "Keep this Orchestra session's goal, constraints, and decisions in Markdown. `{}` reads the brief. `content` replaces it; `append` adds text. Pass one, not both.",
++  parameters: Documents.BriefInput,
++  success: Documents.BriefResult,
++  failure: OrchestratorMcpFailure,
++  failureMode: "return",
++  dependencies: [...dependencies, SqlClient.SqlClient],
++})
++  .annotate(Tool.Title, "Update or read the Orchestra brief")
++  .annotate(Tool.Readonly, false)
++  .annotate(Tool.Destructive, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
++
++const OrchestraBoardTool = Tool.make("orchestra_board", {
++  description:
++    "Read this Orchestra session's board with `{}`. Send `tasks` to add or update by `id`. New tasks need a `title`. Check results before marking work completed. The board never starts workers.",
++  parameters: Documents.BoardInput,
++  success: Documents.BoardResult,
++  failure: OrchestratorMcpFailure,
++  failureMode: "return",
++  dependencies: [...dependencies, SqlClient.SqlClient],
++})
++  .annotate(Tool.Title, "Update or read the Orchestra board")
++  .annotate(Tool.Readonly, false)
++  .annotate(Tool.Destructive, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
++
++const OrchestraTeamTool = Tool.make("orchestra_team", {
++  description:
++    "List this Orchestra session's workers and their latest task status. `summaryOnly` returns counts after filtering. Completion wakes you; do not poll. Use `task_status` for a delivered result.",
++  parameters: Team.TeamInput,
++  success: Team.TeamResult,
++  failure: OrchestratorMcpFailure,
++  failureMode: "return",
++  dependencies: [...dependencies, SqlClient.SqlClient],
++})
++  .annotate(Tool.Title, "List Orchestra workers")
++  .annotate(Tool.Readonly, true)
++  .annotate(Tool.Destructive, false)
++  .annotate(Tool.Idempotent, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
++
+ const DelegateTaskTool = Tool.make("delegate_task", {
+   description:
+@@ -399,4 +461,8 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
+ export const OrchestratorToolkit = Toolkit.make(
+   OrchestratorCapabilitiesTool,
++  OrchestraConfigureTool,
++  OrchestraBriefTool,
++  OrchestraBoardTool,
++  OrchestraTeamTool,
+   DelegateTaskTool,
+   TaskStatusTool,
+diff --git a/apps/server/src/mcp/toolkits/project/handlers.ts b/apps/server/src/mcp/toolkits/project/handlers.ts
+index 6c1c336..ce1e7d1 100644
+--- a/apps/server/src/mcp/toolkits/project/handlers.ts
++++ b/apps/server/src/mcp/toolkits/project/handlers.ts
+@@ -1,2 +1,3 @@
++import * as Orchestra from "../../../orchestra/Sessions.ts";
+ import {
+   CommandId,
+@@ -325,4 +326,5 @@ const launchesThread = McpToolAccess.startsThreads(
+     Effect.gen(function* () {
+       const scope = yield* McpInvocationContext.McpInvocationContext;
++      if (input.orchestrate && input.delegatedFrom) return yield* Orchestra.childError();
+       const context = yield* readCaller();
+       const { caller } = context;
+@@ -412,4 +414,6 @@ const launchesThread = McpToolAccess.startsThreads(
+         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
+       const replaying = launchedModel !== undefined;
++      if (input.orchestrate && launched && Orchestra.hasParent(launched))
++        return yield* Orchestra.childError();
+       if (launched !== null && replaying && launched.projectId !== projectId)
+         return yield* new OrchestratorMcpFailure({
+@@ -697,4 +701,5 @@ const launchesThread = McpToolAccess.startsThreads(
+           return unavailable();
+         }),
++        Orchestra.launch(threadId, input.orchestrate),
+       );
+       const thread = result.projection.thread;
+diff --git a/apps/server/src/mcp/toolkits/project/tools.ts b/apps/server/src/mcp/toolkits/project/tools.ts
+index ec00ef0..4d4ea51 100644
+--- a/apps/server/src/mcp/toolkits/project/tools.ts
++++ b/apps/server/src/mcp/toolkits/project/tools.ts
+@@ -1,2 +1,4 @@
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "../../../orchestra/Sessions.ts";
+ import { McpAttachmentInput } from "../attachment/input.ts";
+ import {
+@@ -181,4 +183,5 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
+     title: TrimmedNonEmptyString,
+     generateTitle: Schema.optional(Schema.Boolean),
++    orchestrate: Orchestra.flag,
+     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+     runtimeMode: Schema.optional(RuntimeMode),
+@@ -223,4 +226,5 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
+   dependencies: [
+     ...shared.dependencies,
++    SqlClient.SqlClient,
+     ThreadLaunchService.ThreadLaunchService,
+     ManagedProjectFolders.ManagedProjectFolders,
+diff --git a/apps/server/src/mcp/toolkits/thread/handlers.ts b/apps/server/src/mcp/toolkits/thread/handlers.ts
+index ef62be3..30afa4e 100644
+--- a/apps/server/src/mcp/toolkits/thread/handlers.ts
++++ b/apps/server/src/mcp/toolkits/thread/handlers.ts
+@@ -18,4 +18,5 @@ import { modelSelectionCommandType } from "@t3tools/shared/model";
+ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
+ 
++import * as Orchestra from "../../../orchestra/Sessions.ts";
+ import * as McpInvocationContext from "../../McpInvocationContext.ts";
+ import * as McpToolAccess from "../../McpToolAccess.ts";
+@@ -310,5 +311,5 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+   ),
+   t3_thread_configure: McpToolAccess.either(
+-    (input) => input.modelSelection === undefined,
++    (input) => input.modelSelection === undefined && input.orchestrate === undefined,
+     McpToolAccess.reads((input) =>
+       Effect.gen(function* () {
+@@ -318,4 +319,5 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+         return {
+           threadId: thread.id,
++          orchestrate: yield* Orchestra.enabled(thread.id),
+           modelSelection: thread.modelSelection,
+           runtimeMode: thread.runtimeMode,
+@@ -326,9 +328,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+     writesThread((input) =>
+       Effect.gen(function* () {
+-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
++        const modelSelection = input.modelSelection;
+         const {
+           threads,
+           projection: { thread },
+         } = yield* readThread(input.threadId);
++        if (input.orchestrate && Orchestra.hasParent(thread)) return yield* Orchestra.childError();
++        if (modelSelection === undefined) {
++          const orchestrate = yield* required(input.orchestrate, "orchestrate");
++          yield* Orchestra.toggle(thread.id, orchestrate);
++          return {
++            threadId: thread.id,
++            orchestrate,
++            modelSelection: thread.modelSelection,
++            runtimeMode: thread.runtimeMode,
++            interactionMode: thread.interactionMode,
++          };
++        }
+         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+         yield* refuseAgentModePick({
+@@ -347,4 +361,5 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
+           .pipe(Effect.mapError(dispatchFailure));
++        if (input.orchestrate !== undefined) yield* Orchestra.toggle(thread.id, input.orchestrate);
+         return { sequence: result.sequence };
+       }),
+diff --git a/apps/server/src/mcp/toolkits/thread/tools.ts b/apps/server/src/mcp/toolkits/thread/tools.ts
+index fa17690..df1c062 100644
+--- a/apps/server/src/mcp/toolkits/thread/tools.ts
++++ b/apps/server/src/mcp/toolkits/thread/tools.ts
+@@ -1,2 +1,4 @@
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "../../../orchestra/Sessions.ts";
+ import {
+   OrchestratorMcpEnvironmentTarget,
+@@ -170,4 +172,5 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
+ 
+ const threadConfiguration = Schema.Struct({
++  orchestrate: Schema.Boolean,
+   threadId: ThreadId,
+   modelSelection: ModelSelection,
+@@ -183,7 +186,12 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
+     threadId: Schema.optional(ThreadId),
+     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
++    orchestrate: Orchestra.flag,
+   }),
+   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
+-  dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
++  dependencies: [
++    ...commandTool.dependencies,
++    ProviderRegistry.ProviderRegistry,
++    SqlClient.SqlClient,
++  ],
+ }).annotate(Tool.Destructive, true);
+ 
+diff --git a/apps/server/src/orchestra/Documents.test.ts b/apps/server/src/orchestra/Documents.test.ts
+new file mode 100644
+index 0000000..787550e
+--- /dev/null
++++ b/apps/server/src/orchestra/Documents.test.ts
+@@ -0,0 +1,54 @@
++import { expect, it } from "@effect/vitest";
++
++import { board, brief } from "./Documents.ts";
++
++it("reads, replaces, appends verbatim and clears a brief", () => {
++  const empty = brief("t", undefined, {}, "a");
++  expect(empty).toEqual({ threadId: "t", revision: 0, updatedAt: null, content: "" });
++  const first = brief("t", empty, { content: "# Plan" }, "b");
++  const next = brief("t", first, { append: "\n- Build" }, "c");
++  expect(brief("t", next, {}, "d")).toEqual({
++    threadId: "t",
++    revision: 2,
++    updatedAt: "c",
++    content: "# Plan\n- Build",
++  });
++  expect(brief("t", next, { content: "" }, "d").content).toBe("");
++  expect(() => brief("t", first, { content: "", append: "x" }, "d")).toThrow();
++});
++
++it("merges tasks without scheduling dependents or changing previous revisions", () => {
++  const empty = board("t", undefined, {}, "a");
++  expect(empty).toMatchObject({ revision: 0, updatedAt: null, tasks: [], summary: { total: 0 } });
++  const first = board(
++    "t",
++    empty,
++    {
++      tasks: [
++        { id: "a", title: "Build", workerTaskIds: ["w"] },
++        { id: "b", title: "Test", dependsOn: ["a"], status: "blocked" },
++      ],
++    },
++    "b",
++  );
++  const next = board("t", first, { tasks: [{ id: "a", status: "completed", note: "ok" }] }, "c");
++  expect(first.tasks[0]).toMatchObject({ status: "pending", dependsOn: [] });
++  expect(next.tasks[0]).toMatchObject({ title: "Build", workerTaskIds: ["w"], note: "ok" });
++  expect(next.tasks[1]).toEqual(first.tasks[1]);
++  expect(next.summary).toEqual({
++    total: 2,
++    pending: 0,
++    running: 0,
++    blocked: 1,
++    completed: 1,
++    failed: 0,
++    cancelled: 0,
++  });
++  expect(next).toMatchObject({ revision: 2, updatedAt: "c" });
++  expect(board("t", next, {}, "d")).toEqual(next);
++});
++
++it("rejects missing titles and blank ids", () => {
++  expect(() => board("t", undefined, { tasks: [{ id: "a" }] }, "a")).toThrow(/title/);
++  expect(() => board("t", undefined, { tasks: [{ id: " ", title: "A" }] }, "a")).toThrow(/id/);
++});
+diff --git a/apps/server/src/orchestra/Documents.ts b/apps/server/src/orchestra/Documents.ts
+new file mode 100644
+index 0000000..5eb9a09
+--- /dev/null
++++ b/apps/server/src/orchestra/Documents.ts
+@@ -0,0 +1,129 @@
++import * as Schema from "effect/Schema";
++
++const metadata = {
++  threadId: Schema.String,
++  revision: Schema.Number,
++  updatedAt: Schema.NullOr(Schema.String),
++};
++
++export const BriefInput = Schema.Struct({
++  content: Schema.optionalKey(Schema.String),
++  append: Schema.optionalKey(Schema.String),
++});
++
++export const BriefResult = Schema.Struct({ ...metadata, content: Schema.String });
++
++export function brief(
++  threadId: string,
++  previous: typeof BriefResult.Type | undefined,
++  input: typeof BriefInput.Type,
++  now: string,
++): typeof BriefResult.Type {
++  const current = previous ?? { threadId, revision: 0, updatedAt: null, content: "" };
++  if (input.content === undefined && input.append === undefined) return current;
++  if (input.content !== undefined && input.append !== undefined) {
++    throw new Error("Provide either content or append, not both.");
++  }
++  return {
++    threadId,
++    revision: current.revision + 1,
++    updatedAt: now,
++    content: input.content ?? current.content + input.append,
++  };
++}
++
++const Status = Schema.Literals([
++  "pending",
++  "running",
++  "blocked",
++  "completed",
++  "failed",
++  "cancelled",
++]);
++const Ids = Schema.Array(Schema.String);
++const Task = Schema.Struct({
++  id: Schema.String,
++  title: Schema.String,
++  status: Status,
++  note: Schema.optionalKey(Schema.String),
++  workerTaskIds: Ids,
++  dependsOn: Ids,
++});
++
++export const BoardInput = Schema.Struct({
++  tasks: Schema.optionalKey(
++    Schema.Array(
++      Schema.Struct({
++        id: Schema.String,
++        title: Schema.optionalKey(Schema.String),
++        status: Schema.optionalKey(Status),
++        note: Schema.optionalKey(Schema.String),
++        workerTaskIds: Schema.optionalKey(
++          Ids.annotate({
++            description: "`taskId` values returned by `delegate_task` for this work.",
++          }),
++        ),
++        dependsOn: Schema.optionalKey(
++          Ids.annotate({
++            description: "Board task ids. Informational only; dependencies do not schedule work.",
++          }),
++        ),
++      }),
++    ),
++  ),
++});
++
++export const BoardResult = Schema.Struct({
++  ...metadata,
++  summary: Schema.Struct({
++    total: Schema.Number,
++    pending: Schema.Number,
++    running: Schema.Number,
++    blocked: Schema.Number,
++    completed: Schema.Number,
++    failed: Schema.Number,
++    cancelled: Schema.Number,
++  }),
++  tasks: Schema.Array(Task),
++});
++
++export function board(
++  threadId: string,
++  previous: typeof BoardResult.Type | undefined,
++  input: typeof BoardInput.Type,
++  now: string,
++): typeof BoardResult.Type {
++  if (!input.tasks && previous) return previous;
++  const tasks = new Map(previous?.tasks.map((task) => [task.id, task] as const));
++  for (const patch of input.tasks ?? []) {
++    if (!patch.id.trim()) throw new Error("Task id is required.");
++    const existing = tasks.get(patch.id);
++    const title = patch.title ?? existing?.title;
++    if (!title?.trim()) throw new Error(`Task ${patch.id} requires a title.`);
++    tasks.set(patch.id, {
++      status: "pending",
++      workerTaskIds: [],
++      dependsOn: [],
++      ...existing,
++      ...patch,
++      title,
++    });
++  }
++  const summary = {
++    total: tasks.size,
++    pending: 0,
++    running: 0,
++    blocked: 0,
++    completed: 0,
++    failed: 0,
++    cancelled: 0,
++  };
++  for (const task of tasks.values()) summary[task.status]++;
++  return {
++    threadId,
++    revision: input.tasks ? (previous?.revision ?? 0) + 1 : 0,
++    updatedAt: input.tasks ? now : null,
++    summary,
++    tasks: [...tasks.values()],
++  };
++}
+diff --git a/apps/server/src/orchestra/Sessions.test.ts b/apps/server/src/orchestra/Sessions.test.ts
+new file mode 100644
+index 0000000..492910b
+--- /dev/null
++++ b/apps/server/src/orchestra/Sessions.test.ts
+@@ -0,0 +1,97 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
++import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "./Sessions.ts";
++
++const db = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(Layer.provide(NodeServices.layer));
++const owner = (name: string) => {
++  const id = ThreadId.make(name);
++  return { id, lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null } };
++};
++const a = owner("a");
++const b = owner("b");
++const instanceId = ProviderInstanceId.make("pi");
++const model = { instanceId, model: "sol" };
++const low = { ...model, options: { thinking: "low" }, maxConcurrent: 1 };
++const high = { ...model, options: { thinking: "high" }, maxConcurrent: 2 };
++const fixture = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT)`;
++  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('a','{}'), ('b','{}'), ('child','{"lineage":{"parentThreadId":"a","relationshipToParent":"subagent"}}')`;
++  yield* sql`CREATE TABLE orchestration_v2_projection_subagents(subagent_id, thread_id, origin, child_thread_id, status, provider_instance_id,started_at, completed_at, updated_at, payload_json)`;
++  yield* Effect.succeed({ resumed: false }).pipe(Orchestra.launch(a.id, true));
++  return sql;
++});
++
++it.effect("keeps modes, documents and model variants scoped to their owning thread", () =>
++  Effect.gen(function* () {
++    const sql = yield* fixture;
++    expect(yield* Orchestra.enabled(a.id)).toBe(true);
++    expect(yield* Orchestra.enabled(b.id)).toBe(false);
++    yield* Orchestra.toggle(b.id, true);
++    yield* Orchestra.configure(a, { maxConcurrent: 3, models: [low, high] });
++    yield* Orchestra.configure(a, { models: [{ ...low, maxConcurrent: 2 }] });
++    const result = yield* Orchestra.configure(a, { maxConcurrent: 4 });
++    expect(result.models.map((x) => x.maxConcurrent)).toEqual([2, 2]);
++    yield* Orchestra.configure(a, { models: [{ ...low, remove: true }] });
++    yield* Orchestra.brief(a, { content: "scope A" });
++    yield* Orchestra.toggle(a.id, false);
++    yield* Effect.succeed({ resumed: true }).pipe(Orchestra.launch(a.id, true));
++    expect(yield* Orchestra.enabled(a.id)).toBe(false);
++    expect(yield* Effect.isFailure(Orchestra.board(a, {}))).toBe(true);
++    yield* Orchestra.toggle(a.id, true);
++    expect((yield* Orchestra.brief(b, {})).content).toBe("");
++    expect((yield* Orchestra.configure(b, {})).models).toEqual([]);
++    expect((yield* Orchestra.configure(a, {})).models).toEqual([
++      { ...high, active: 0, remaining: 2 },
++    ]);
++    const selection = { ...model, options: [{ id: "thinking", value: "low" }] };
++    expect(
++      (yield* Effect.flip(Orchestra.check(sql, a.id, selection, Effect.succeed(false)))).message,
++    ).toContain("not configured");
++    expect(
++      (yield* Effect.flip(Orchestra.check(sql, "child", selection, Effect.succeed(false)))).message,
++    ).toContain("cannot delegate");
++    yield* Orchestra.toggle(a.id, false);
++    yield* Orchestra.check(sql, a.id, selection, Effect.succeed(false));
++  }).pipe(Effect.provide(db)),
++);
++
++it.effect(
++  "serializes simultaneous starts through registration and releases capacity on completion",
++  () =>
++    Effect.gen(function* () {
++      const sql = yield* fixture;
++      yield* Orchestra.configure(a, { maxConcurrent: 2, models: [low, high] });
++      const selection = { ...model, options: [{ id: "thinking", value: "low" }] };
++      const dispatch = sql`INSERT INTO orchestration_v2_projection_subagents VALUES ('t','a','app_owned','child','running','pi',null,null,null,${JSON.stringify({ modelSelection: selection })})`;
++      const start = dispatch.pipe(
++        Orchestra.admit(sql, a.id, selection, Effect.succeed(false)),
++        Effect.result,
++      );
++      const attempts = yield* Effect.all([start, start], { concurrency: "unbounded" });
++      expect(attempts.filter((x) => x._tag === "Success")).toHaveLength(1);
++      const blocked = yield* Effect.flip(
++        Orchestra.check(sql, a.id, selection, Effect.succeed(false)),
++      );
++      expect(blocked.message).toContain("Model concurrency limit");
++      yield* Orchestra.check(sql, a.id, selection, Effect.succeed(true));
++      yield* Orchestra.check(
++        sql,
++        a.id,
++        { ...model, options: [{ id: "thinking", value: "high" }] },
++        Effect.succeed(false),
++      );
++      yield* Orchestra.configure(a, { maxConcurrent: 1 });
++      expect(
++        (yield* Effect.flip(Orchestra.check(sql, a.id, selection, Effect.succeed(false)))).message,
++      ).toContain("Total concurrency limit");
++      yield* sql`UPDATE orchestration_v2_projection_subagents SET status='completed'`;
++      expect((yield* Orchestra.configure(a, {})).remaining).toBe(1);
++      yield* Orchestra.check(sql, a.id, selection, Effect.succeed(false));
++    }).pipe(Effect.provide(db)),
++);
+diff --git a/apps/server/src/orchestra/Sessions.ts b/apps/server/src/orchestra/Sessions.ts
+new file mode 100644
+index 0000000..e4cfcb8
+--- /dev/null
++++ b/apps/server/src/orchestra/Sessions.ts
+@@ -0,0 +1,327 @@
++import {
++  OrchestratorMcpFailure,
++  TrimmedNonEmptyString,
++  type ModelSelection,
++  type OrchestrationV2AppThread,
++} from "@t3tools/contracts";
++import * as KeyedLock from "@t3tools/shared/KeyedLock";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Documents from "./Documents.ts";
++import * as Team from "./Team.ts";
++
++const Limit = Schema.Int.check(Schema.isGreaterThan(0));
++const variant = {
++  instanceId: TrimmedNonEmptyString.annotate({
++    description: "Provider instance id from `orchestrator_capabilities`.",
++  }),
++  model: TrimmedNonEmptyString,
++  options: Schema.optionalKey(
++    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
++  ),
++};
++const Model = Schema.Struct({ ...variant, maxConcurrent: Limit });
++const Config = Schema.Struct({ maxConcurrent: Schema.NullOr(Limit), models: Schema.Array(Model) });
++export const ConfigureInput = Schema.Struct({
++  maxConcurrent: Schema.optionalKey(
++    Limit.annotate({
++      description: "Maximum workers running at once across this thread, not a target.",
++    }),
++  ),
++  models: Schema.optionalKey(
++    Schema.Array(
++      Schema.Struct({
++        ...variant,
++        maxConcurrent: Schema.optionalKey(
++          Limit.annotate({
++            description:
++              "Required for a new variant. Updates match `instanceId`, `model`, and thinking level. Omitted variants stay.",
++          }),
++        ),
++        remove: Schema.optionalKey(
++          Schema.Boolean.annotate({
++            description: "Remove this variant without stopping active workers.",
++          }),
++        ),
++      }),
++    ),
++  ),
++});
++const counts = { active: Schema.Int, remaining: Schema.Int };
++export const ConfigureResult = Schema.Struct({
++  threadId: Schema.String,
++  maxConcurrent: Schema.NullOr(Limit),
++  ...counts,
++  models: Schema.Array(Schema.Struct({ ...Model.fields, ...counts })),
++});
++export const flag = Schema.optional(
++  Schema.Boolean.annotate({
++    description:
++      "Top-level threads only. Set only at the user's request. Configure workers separately with `orchestra_configure`.",
++  }),
++);
++
++const invalid = (message: string) =>
++  new OrchestratorMcpFailure({ code: "invalid_request", message });
++const unavailable = () =>
++  new OrchestratorMcpFailure({
++    code: "orchestration_error",
++    message: "Unable to access Orchestra session data.",
++  });
++export const childError = () =>
++  invalid(
++    "This thread has a parent and cannot be an orchestration session. Use a top-level thread instead.",
++  );
++type Owner = Pick<OrchestrationV2AppThread, "id" | "lineage" | "delegatedFrom">;
++export const hasParent = (thread: Owner) =>
++  thread.lineage.parentThreadId != null || thread.delegatedFrom != null;
++
++// Hold a thread's lock only through native task registration, never while awaiting a worker.
++const locks = Effect.runSync(KeyedLock.make<string>());
++export const withLock = locks.withLock;
++const ready = new WeakSet<SqlClient.SqlClient>();
++const initialize = Effect.fn("Orchestra.initialize")(function* (sql: SqlClient.SqlClient) {
++  if (ready.has(sql)) return;
++  yield* sql`CREATE TABLE IF NOT EXISTS orchestra_sessions (
++    thread_id TEXT PRIMARY KEY REFERENCES orchestration_v2_projection_threads(thread_id) ON DELETE CASCADE,
++    enabled INTEGER NOT NULL, config TEXT, brief TEXT, board TEXT
++  )`.pipe(Effect.mapError(unavailable));
++  ready.add(sql);
++});
++
++const get = Effect.fn("Orchestra.get")(function* (sql: SqlClient.SqlClient, id: string) {
++  yield* initialize(sql);
++  const [row] = yield* sql<{
++    enabled: number;
++    config: string | null;
++  }>`SELECT enabled, config FROM orchestra_sessions WHERE thread_id=${id}`.pipe(
++    Effect.mapError(unavailable),
++  );
++  return row;
++});
++export const enabled = Effect.fn("Orchestra.enabled")(function* (id: string) {
++  return (yield* get(yield* SqlClient.SqlClient, id))?.enabled === 1;
++});
++const setMode = Effect.fn("Orchestra.setMode")(function* (id: string, on: boolean) {
++  const sql = yield* SqlClient.SqlClient;
++  yield* initialize(sql);
++  yield* sql`INSERT INTO orchestra_sessions(thread_id,enabled) VALUES(${id},${on ? 1 : 0})
++    ON CONFLICT(thread_id) DO UPDATE SET enabled=excluded.enabled`.pipe(
++    Effect.mapError(unavailable),
++  );
++});
++export const toggle = (id: string, on: boolean) => withLock(id, setMode(id, on));
++
++// A prompt can dispatch its first tool before launchThread returns. Serialize it with activation.
++export const launch =
++  (id: string, on: boolean | undefined) =>
++  <A extends { readonly resumed: boolean }, E, R>(effect: Effect.Effect<A, E, R>) =>
++    on !== true
++      ? effect
++      : withLock(
++          id,
++          Effect.tap(effect, (result) => (result.resumed ? Effect.void : setMode(id, true))),
++        );
++
++const ConfigJson = Schema.fromJsonString(Config);
++const encodeConfig = Schema.encodeEffect(ConfigJson);
++const decodeConfig = Schema.decodeEffect(ConfigJson);
++const configFrom = (
++  json: string | null,
++): Effect.Effect<typeof Config.Type, OrchestratorMcpFailure> =>
++  json === null
++    ? Effect.succeed({ maxConcurrent: null, models: [] })
++    : decodeConfig(json).pipe(Effect.mapError(unavailable));
++function key(m: {
++  instanceId: string;
++  model: string | null;
++  options?: Readonly<Record<string, string | boolean>>;
++}) {
++  return JSON.stringify([
++    m.instanceId,
++    m.model,
++    m.options?.thinking,
++    m.options?.reasoningEffort,
++    m.options?.effort,
++  ]);
++}
++const update = Effect.fn("Orchestra.update")(function* (
++  current: typeof Config.Type,
++  input: typeof ConfigureInput.Type,
++) {
++  const models = new Map(current.models.map((m) => [key(m), m]));
++  for (const item of input.models ?? []) {
++    const id = key(item);
++    if (item.remove) {
++      models.delete(id);
++      continue;
++    }
++    const previous = models.get(id);
++    const maxConcurrent = item.maxConcurrent ?? previous?.maxConcurrent;
++    if (maxConcurrent === undefined)
++      return yield* invalid(`Set maxConcurrent for new model ${item.model}.`);
++    const { remove: _, ...fields } = item;
++    models.set(id, { ...previous, ...fields, maxConcurrent });
++  }
++  return {
++    maxConcurrent: input.maxConcurrent ?? current.maxConcurrent,
++    models: [...models.values()],
++  };
++});
++const capacity = Effect.fn("Orchestra.capacity")(function* (
++  sql: SqlClient.SqlClient,
++  threadId: string,
++  config: typeof Config.Type,
++) {
++  const workers = yield* Team.activeWorkers(sql, threadId).pipe(Effect.mapError(unavailable));
++  const active = workers.length;
++  return {
++    threadId,
++    maxConcurrent: config.maxConcurrent,
++    active,
++    remaining: Math.max(0, (config.maxConcurrent ?? 0) - active),
++    models: config.models.map((m) => {
++      const count = workers.filter((w) => key(w.modelSelection) === key(m)).length;
++      return { ...m, active: count, remaining: Math.max(0, m.maxConcurrent - count) };
++    }),
++  };
++});
++
++const session = <A>(
++  thread: Owner,
++  tool: string,
++  run: (
++    sql: SqlClient.SqlClient,
++    id: string,
++    config: typeof Config.Type,
++  ) => Effect.Effect<A, OrchestratorMcpFailure>,
++) =>
++  withLock(
++    thread.id,
++    Effect.gen(function* () {
++      if (hasParent(thread))
++        return yield* invalid(
++          `This thread has a parent and cannot be an orchestration session. Use ${tool} in a top-level thread with orchestration enabled.`,
++        );
++      const sql = yield* SqlClient.SqlClient;
++      const row = yield* get(sql, thread.id);
++      if (!row?.enabled)
++        return yield* invalid(
++          `Orchestration is not enabled for this thread. To enable it, call t3_thread_configure with orchestrate: true, then retry ${tool}.`,
++        );
++      return yield* run(sql, thread.id, yield* configFrom(row.config));
++    }),
++  );
++export const configure = (thread: Owner, input: typeof ConfigureInput.Type) =>
++  session(thread, "orchestra_configure", (sql, id, config) =>
++    Effect.gen(function* () {
++      const next = yield* update(config, input);
++      const result = yield* capacity(sql, id, next);
++      if (input.maxConcurrent !== undefined || input.models !== undefined) {
++        const json = yield* encodeConfig(next).pipe(Effect.mapError(unavailable));
++        yield* sql`UPDATE orchestra_sessions SET config=${json} WHERE thread_id=${id}`.pipe(
++          Effect.mapError(unavailable),
++        );
++      }
++      return result;
++    }),
++  );
++export const team = (thread: Owner, input: typeof Team.TeamInput.Type) =>
++  session(thread, "orchestra_team", (sql, id) =>
++    Team.team(sql, id, input).pipe(Effect.mapError(unavailable)),
++  );
++
++function document<I, A extends { readonly revision: number }>(
++  column: "brief" | "board",
++  schema: Schema.Codec<A, A>,
++  apply: (id: string, previous: A | undefined, input: I, now: string) => A,
++) {
++  const json = Schema.fromJsonString(schema);
++  const decode = Schema.decodeEffect(json);
++  const encode = Schema.encodeEffect(json);
++  return (thread: Owner, input: I) =>
++    session(thread, `orchestra_${column}`, (sql, id) =>
++      Effect.gen(function* () {
++        const [row] = yield* sql<{
++          value: string | null;
++        }>`SELECT ${sql(column)} AS value FROM orchestra_sessions WHERE thread_id=${id}`.pipe(
++          Effect.mapError(unavailable),
++        );
++        const previous = row?.value
++          ? yield* decode(row.value).pipe(Effect.mapError(unavailable))
++          : undefined;
++        const now = DateTime.formatIso(yield* DateTime.now);
++        const result = yield* Effect.try({
++          try: () => apply(id, previous, input, now),
++          catch: (e) => invalid(e instanceof Error ? e.message : "Invalid document update."),
++        });
++        if (result.revision !== (previous?.revision ?? 0)) {
++          const encoded = yield* encode(result).pipe(Effect.mapError(unavailable));
++          yield* sql`UPDATE orchestra_sessions SET ${sql(column)}=${encoded} WHERE thread_id=${id}`.pipe(
++            Effect.mapError(unavailable),
++          );
++        }
++        return result;
++      }),
++    );
++}
++export const board = document("board", Documents.BoardResult, Documents.board);
++export const brief = document("brief", Documents.BriefResult, Documents.brief);
++
++// Check the resolved selection (including inherited options), not the raw MCP request.
++export const check = Effect.fn("Orchestra.check")(function* (
++  sql: SqlClient.SqlClient,
++  id: string,
++  selection: ModelSelection,
++  replay: Effect.Effect<boolean>,
++) {
++  const row = yield* get(sql, id);
++  if (!row?.enabled) {
++    const [parent] =
++      yield* sql`SELECT 1 FROM orchestration_v2_projection_threads t JOIN orchestra_sessions s
++      ON s.thread_id=json_extract(t.payload_json,'$.lineage.parentThreadId') AND s.enabled=1
++      WHERE t.thread_id=${id} AND json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent'`.pipe(
++        Effect.mapError(unavailable),
++      );
++    if (parent)
++      return yield* invalid(
++        "Orchestra workers cannot delegate. Return this task to the main thread.",
++      );
++    return;
++  }
++  if (yield* replay) return;
++  const config = yield* configFrom(row.config);
++  if (config.maxConcurrent === null || !config.models.length)
++    return yield* invalid(
++      "Configure maxConcurrent and worker models with orchestra_configure before delegating.",
++    );
++  const status = yield* capacity(sql, id, config);
++  const requested = key({
++    ...selection,
++    options: Object.fromEntries((selection.options ?? []).map(({ id, value }) => [id, value])),
++  });
++  const model = status.models.find((m) => key(m) === requested);
++  if (!model)
++    return yield* invalid(
++      "This provider, model or thinking level is not configured for this session. Check orchestra_configure before delegating.",
++    );
++  if (!status.remaining)
++    return yield* invalid(
++      `Total concurrency limit reached: ${status.active}/${config.maxConcurrent} active workers. Wait for a worker to finish.`,
++    );
++  if (!model.remaining)
++    return yield* invalid(
++      `Model concurrency limit reached for ${model.model}: ${model.active}/${model.maxConcurrent} active workers. Wait for a worker to finish or use another configured model with available capacity.`,
++    );
++});
++export const admit =
++  (
++    sql: SqlClient.SqlClient,
++    id: string,
++    selection: ModelSelection,
++    replay: Effect.Effect<boolean>,
++  ) =>
++  <A, E, R>(dispatch: Effect.Effect<A, E, R>) =>
++    withLock(id, Effect.andThen(check(sql, id, selection, replay), dispatch));
+diff --git a/apps/server/src/orchestra/Team.test.ts b/apps/server/src/orchestra/Team.test.ts
+new file mode 100644
+index 0000000..1b45036
+--- /dev/null
++++ b/apps/server/src/orchestra/Team.test.ts
+@@ -0,0 +1,62 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++import { activeWorkers, team } from "./Team.ts";
++
++const db = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(Layer.provide(NodeServices.layer));
++const fixture = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`CREATE TABLE orchestration_v2_projection_subagents (
++    subagent_id, thread_id, origin, child_thread_id, status, provider_instance_id,
++    started_at, completed_at, updated_at, payload_json)`;
++  yield* sql`CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, payload_json)`;
++  yield* sql`INSERT INTO orchestration_v2_projection_subagents VALUES
++    ('old','p','app_owned','c','running','i','2025-01-01',null,null,'{}'),
++    ('new','p','app_owned','c','failed','i','2025-01-02T00:00:00Z','2025-01-02T00:00:02Z',null,'{"result":"oops","model":"m"}'),
++    ('other','q','app_owned','d','pending','i',null,null,null,'{}'),
++    ('native','p','provider_native','e','running','i',null,null,null,'{}'),
++    ('remote','p','app_owned',null,'waiting','i',null,null,null,
++      '{"remoteChild":{"environmentId":"env","threadId":"c","title":"Remote"},"progress":"approval","modelSelection":{"instanceId":"r","model":"x","options":[{"id":"fast","value":false}]}}')`;
++  yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES
++    ('c','{"tokenUsage":{"updatedAt":"2025-01-02","inputTokens":10,"outputTokens":0}}'),
++    ('c','{"tokenUsage":{"updatedAt":"2025-01-01","inputTokens":5}}')`;
++  return sql;
++});
++
++it.effect("counts only the latest app-owned child per environment for admission", () =>
++  Effect.gen(function* () {
++    const sql = yield* fixture;
++    const active = yield* activeWorkers(sql, "p");
++    expect(active).toMatchObject([
++      {
++        taskId: "remote",
++        threadId: "c",
++        title: "Remote",
++        waitingReason: "approval",
++        modelSelection: { instanceId: "r", model: "x", options: { fast: false } },
++      },
++    ]);
++    expect((yield* team(sql, "p", { activeOnly: true })).workers).toEqual(active);
++  }).pipe(Effect.provide(db)),
++);
++
++it.effect("uses latest local usage and summarizes the filtered set", () =>
++  Effect.gen(function* () {
++    const sql = yield* fixture;
++    const result = yield* team(sql, "p", {});
++    expect(result.summary).toMatchObject({ total: 2, failed: 1, waiting: 1, running: 0 });
++    expect(result.workers?.[0]).toMatchObject({
++      taskId: "new",
++      error: "oops",
++      durationSeconds: 2,
++      usage: { inputTokens: 10, outputTokens: 0 },
++    });
++    const filtered = yield* team(sql, "p", { model: "m", status: ["failed"], summaryOnly: true });
++    expect(filtered.summary.total).toBe(1);
++    expect(filtered).not.toHaveProperty("workers");
++    expect((yield* team(sql, "p", { model: "m", status: ["waiting"] })).summary.total).toBe(0);
++  }).pipe(Effect.provide(db)),
++);
+diff --git a/apps/server/src/orchestra/Team.ts b/apps/server/src/orchestra/Team.ts
+new file mode 100644
+index 0000000..e8ae1c5
+--- /dev/null
++++ b/apps/server/src/orchestra/Team.ts
+@@ -0,0 +1,158 @@
++import * as Clock from "effect/Clock";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++import type * as SqlClient from "effect/sql/SqlClient";
++
++const Status = Schema.Literals([
++  "idle",
++  "pending",
++  "running",
++  "waiting",
++  "completed",
++  "failed",
++  "cancelled",
++  "interrupted",
++]);
++
++export const TeamInput = Schema.Struct({
++  activeOnly: Schema.optional(
++    Schema.Boolean.annotate({ description: "Only pending, running, or waiting workers." }),
++  ),
++  status: Schema.optional(Schema.Array(Status)),
++  model: Schema.optional(Schema.String),
++  summaryOnly: Schema.optional(Schema.Boolean),
++});
++
++const Worker = Schema.Struct({
++  taskId: Schema.String,
++  threadId: Schema.NullOr(Schema.String),
++  title: Schema.NullOr(Schema.String),
++  modelSelection: Schema.Struct({
++    instanceId: Schema.String,
++    model: Schema.NullOr(Schema.String),
++    options: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
++  }),
++  status: Status,
++  startedAt: Schema.NullOr(Schema.String),
++  completedAt: Schema.NullOr(Schema.String),
++  durationSeconds: Schema.NullOr(Schema.Number),
++  waitingReason: Schema.optional(Schema.String),
++  error: Schema.optional(Schema.String),
++  usage: Schema.optional(
++    Schema.Struct({
++      inputTokens: Schema.optional(Schema.Number),
++      outputTokens: Schema.optional(Schema.Number),
++    }),
++  ),
++});
++
++export const TeamResult = Schema.Struct({
++  summary: Schema.Record(Schema.String, Schema.Number),
++  workers: Schema.optional(Schema.Array(Worker)),
++});
++
++type Worker = typeof Worker.Type;
++type Row = Omit<Worker, "modelSelection" | "durationSeconds" | "usage"> & {
++  instanceId: string;
++  model: string | null;
++  optionsJson: string | null;
++  usageJson: string | null;
++  detail: string | null;
++};
++
++function workers(sql: SqlClient.SqlClient, threadId: string, input: typeof TeamInput.Type) {
++  // Match the native latest provider-turn usage snapshot, not a sum of context snapshots.
++  const usage = input.summaryOnly
++    ? sql`NULL`
++    : sql`(
++    SELECT json_extract(turn.payload_json, '$.tokenUsage')
++    FROM orchestration_v2_projection_provider_turns turn
++    WHERE turn.thread_id = worker.child_thread_id
++      AND json_extract(turn.payload_json, '$.tokenUsage') IS NOT NULL
++    ORDER BY julianday(json_extract(turn.payload_json, '$.tokenUsage.updatedAt')) DESC, turn.rowid DESC
++    LIMIT 1
++  )`;
++  // Rank before filtering: an older follow-up must never resurrect a settled child.
++  return sql<Row>`
++    WITH ranked AS (
++      SELECT rowid AS id, row_number() OVER (
++        PARTITION BY json_extract(payload_json, '$.remoteChild.environmentId'),
++          coalesce(child_thread_id, json_extract(payload_json, '$.remoteChild.threadId'), subagent_id)
++        ORDER BY coalesce(started_at, updated_at) DESC, rowid DESC
++      ) AS position
++      FROM orchestration_v2_projection_subagents
++      WHERE thread_id = ${threadId} AND origin = 'app_owned'
++    )
++    SELECT subagent_id AS taskId,
++      coalesce(child_thread_id, json_extract(payload_json, '$.remoteChild.threadId')) AS threadId,
++      coalesce(json_extract(payload_json, '$.title'), json_extract(payload_json, '$.remoteChild.title')) AS title,
++      coalesce(json_extract(payload_json, '$.modelSelection.instanceId'), provider_instance_id) AS instanceId,
++      coalesce(json_extract(payload_json, '$.modelSelection.model'), json_extract(payload_json, '$.model')) AS model,
++      json_extract(payload_json, '$.modelSelection.options') AS optionsJson,
++      status, started_at AS startedAt, completed_at AS completedAt,
++      CASE WHEN status = 'waiting' THEN json_extract(payload_json, '$.progress')
++           WHEN status = 'failed' THEN json_extract(payload_json, '$.result') END AS detail,
++      ${usage} AS usageJson
++    FROM ranked JOIN orchestration_v2_projection_subagents worker ON worker.rowid = ranked.id
++    WHERE position = 1
++      ${input.activeOnly ? sql`AND status IN ('pending','running','waiting')` : sql``}
++    ORDER BY worker.rowid
++  `.pipe(
++    Effect.zipWith(Clock.currentTimeMillis, (rows, now) => {
++      return rows
++        .filter(
++          (row) =>
++            (!input.status || input.status.includes(row.status)) &&
++            (input.model === undefined || input.model === row.model),
++        )
++        .map(({ instanceId, model, optionsJson, usageJson, detail, ...row }): Worker => {
++          const options = optionsJson ? JSON.parse(optionsJson) : {};
++          const { inputTokens, outputTokens } = usageJson ? JSON.parse(usageJson) : {};
++          const elapsed =
++            (row.completedAt ? Date.parse(row.completedAt) : now) - Date.parse(row.startedAt ?? "");
++          return {
++            ...row,
++            modelSelection: {
++              instanceId,
++              model,
++              options: Array.isArray(options)
++                ? Object.fromEntries(options.map(({ id, value }) => [id, value]))
++                : options,
++            },
++            durationSeconds: Number.isFinite(elapsed)
++              ? Math.max(0, Math.floor(elapsed / 1000))
++              : null,
++            ...(detail && row.status === "waiting" ? { waitingReason: detail } : {}),
++            ...(detail && row.status === "failed" ? { error: detail } : {}),
++            ...(inputTokens !== undefined || outputTokens !== undefined
++              ? { usage: { inputTokens, outputTokens } }
++              : {}),
++          };
++        });
++    }),
++  );
++}
++
++export function activeWorkers(sql: SqlClient.SqlClient, threadId: string) {
++  return workers(sql, threadId, { activeOnly: true, summaryOnly: true });
++}
++
++export function team(sql: SqlClient.SqlClient, threadId: string, input: typeof TeamInput.Type) {
++  return workers(sql, threadId, input).pipe(
++    Effect.map((list): typeof TeamResult.Type => {
++      const summary: Record<string, number> = {
++        total: list.length,
++        idle: 0,
++        pending: 0,
++        running: 0,
++        waiting: 0,
++        completed: 0,
++        failed: 0,
++        cancelled: 0,
++        interrupted: 0,
++      };
++      for (const worker of list) summary[worker.status] = (summary[worker.status] ?? 0) + 1;
++      return input.summaryOnly ? { summary } : { summary, workers: list };
++    }),
++  );
++}
+diff --git a/apps/server/src/peer/RemoteDelegation.ts b/apps/server/src/peer/RemoteDelegation.ts
+index 120ccbe..4bf9025 100644
+--- a/apps/server/src/peer/RemoteDelegation.ts
++++ b/apps/server/src/peer/RemoteDelegation.ts
+@@ -1,2 +1,4 @@
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Orchestra from "../orchestra/Sessions.ts";
+ import {
+   canonicalJsonDigest,
+@@ -162,4 +164,5 @@ const isFinal = (error: OrchestratorMcpFailure) =>
+ 
+ const make = Effect.gen(function* () {
++  const orchestraSql = yield* SqlClient.SqlClient;
+   const followRetry = yield* FollowRetrySchedule;
+   const forwarding = yield* PeerForwarding.PeerForwarding;
+@@ -366,4 +369,13 @@ const make = Effect.gen(function* () {
+       const task = taskPrompt(input);
+       const title = input.title ?? parent.thread.title;
++      const commandId = CommandId.make(
++        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
++      );
++      yield* Orchestra.check(
++        orchestraSql,
++        scope.thread.threadId,
++        { instanceId, model, ...(options === undefined ? {} : { options }) },
++        threads.hasReceipt(commandId),
++      );
+       const launched = yield* forwarding
+         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
+@@ -404,7 +416,4 @@ const make = Effect.gen(function* () {
+         Effect.orElseSucceed(() => undefined),
+       );
+-      const commandId = CommandId.make(
+-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+-      );
+       const remoteChild: OrchestrationV2RemoteTaskChild = {
+         environmentId: target.environmentId,
+@@ -476,4 +485,5 @@ const make = Effect.gen(function* () {
+       return { taskId };
+     },
++    (effect, scope) => Orchestra.withLock(scope.thread.threadId, effect),
+   );
+ 
+diff --git a/packages/shared/src/t3McpToolPresentation.ts b/packages/shared/src/t3McpToolPresentation.ts
+index 82d5770..6134d36 100644
+--- a/packages/shared/src/t3McpToolPresentation.ts
++++ b/packages/shared/src/t3McpToolPresentation.ts
+@@ -231,4 +231,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
+     "capabilities",
+   ),
++  orchestra_configure: tool(["Use", "Using", "Used", "Orchestra configure"], "thread-configure"),
++  orchestra_brief: tool(["Use", "Using", "Used", "Orchestra brief"], "thread-configure"),
++  orchestra_board: tool(["Use", "Using", "Used", "Orchestra board"], "thread-configure"),
++  orchestra_team: tool(["Use", "Using", "Used", "Orchestra team"], "thread-configure"),
+   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
+   task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),

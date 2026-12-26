@@ -41,3 +41,45 @@ Publish the resulting
 `t3-linux-<arch>.tar.gz` as a regular GitHub release tagged
 `v<upstream version>-c.<revision>`. The archive includes the patched PWA
 and platform runtime dependencies. Run with Node 26: `node bin.mjs serve`.
+
+## Orchestra (per-thread MCP extension)
+
+`pnpm run setup` applies `patches/orchestra-server.patch` to the pinned T3 source. Run
+`pnpm test:orchestra` before rebuilding. No environment flag, server-wide limit, scheduler,
+UI change, or separate worker launcher is required. Installing the patch does not restart a server.
+
+1. On request, pass `orchestrate: true` to `t3_thread_launch` (new top-level thread) or
+   `t3_thread_configure` (existing top-level thread). Read the flag with `t3_thread_configure`.
+   `orchestrate: false` disables the mode without deleting settings, the brief, or the board.
+2. In that thread, call `orchestra_configure` with the user's agreed limits. Example, not defaults:
+
+   ```json
+   {
+     "maxConcurrent": 3,
+     "models": [
+       { "instanceId": "pi", "model": "rawroute/gpt-6.2-sol", "options": { "thinking": "low" }, "maxConcurrent": 2 },
+       { "instanceId": "pi", "model": "rawroute/gpt-6.2-sol", "options": { "thinking": "high" }, "maxConcurrent": 1 }
+     ]
+   }
+   ```
+
+   `{}` reads settings, active counts and remaining capacity. A write returns the updated snapshot.
+   Omitted variants stay. Send a variant with `remove: true` to remove it. Lowering a limit does not stop workers.
+3. Start one worker per native `delegate_task` call. Use `target.providerInstanceId` for the configured
+   `instanceId`, and matching `target.model` and `target.options`. The resolved selection, including
+   inherited thinking level, is checked before registration. Unconfigured sessions, unlisted variants
+   and exhausted limits return errors instead of queuing. The main agent decides what to start next.
+   These limits govern `delegate_task`, not independent threads or a provider's own internal tools.
+
+The following tools use the calling thread only. All accept `{}` to read:
+
+- `orchestra_brief`: replace Markdown using `content` or add text with `append`, not both.
+- `orchestra_board`: send `tasks` to add or update entries by `id`. A new item needs `title`.
+  `workerTaskIds` links native task IDs; `dependsOn` records board IDs without scheduling work.
+  The main agent verifies results and changes status; a worker's completion never closes an item.
+- `orchestra_team`: read the latest task per delegated worker from T3, with optional `activeOnly`,
+  `status` (array), `model`, or `summaryOnly`. Duration and token usage depend on native data.
+  Use T3 completion notifications, not polling.
+
+Session data lives in `orchestra_sessions` in T3's SQLite database. Native T3 remains the source of
+worker state; checks and registrations are serialized per thread within the serving T3 process.
