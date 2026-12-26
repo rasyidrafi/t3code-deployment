@@ -6,6 +6,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "check": "cd t3code && PATH=\"$PWD/node_modules/.bin:$PATH\" effect-tsgo vp check apps/server/src apps/web/src packages",
+    "test:notes": "export NODE_ENV=test; cd t3code/apps/server && ../../node_modules/.bin/vp test run src/persistence/ProjectNotes.test.ts && cd ../web && ../../node_modules/.bin/vp test run src/components/notes/ src/rightPanelStore.test.ts src/components/RightPanelTabs.browser.test.tsx && ../../node_modules/.bin/vp test run src/components/ChatView.browser.test.tsx -t 'keeps project notes'",
     "test": "cd t3code && NODE_ENV=test T3_OPENAI_TRANSCRIPTION_MODEL= node_modules/.bin/vp test run apps/server/src/speech/CloudSpeech.test.ts apps/server/src/speech/http.test.ts apps/server/src/policy/ManagedPolicy.test.ts packages/contracts/src/server.test.ts packages/contracts/src/speech.test.ts apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx",
     "test:orchestra": "cd t3code/apps/server && ../../node_modules/.bin/vp test run src/orchestra/ src/mcp/OrchestratorMcpToolkit.integration.test.ts src/mcp/toolkits/core.test.ts src/mcp/toolkits/project/handlers.test.ts src/mcp/advertisedJsonSchema.test.ts src/mcp/OrchestratorMcpService.test.ts src/peer/RemoteDelegation.test.ts",
     "build:web": "cd t3code/apps/web && node --run build",

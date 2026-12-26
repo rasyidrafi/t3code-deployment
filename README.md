@@ -34,13 +34,29 @@ if you do not already have that file. For OpenAI dictation, set the optional Bas
 in Voice settings. Set `T3_OPENAI_TRANSCRIPTION_MODEL` in the server process environment
 to override the example environment’s `codex/codex-transcribe`, e.g. `T3_OPENAI_TRANSCRIPTION_MODEL=whisper-1 pnpm start`.
 
-For a Linux glibc release, run `APP_VERSION=0.1.18-c.2 pnpm run build` in a clean checkout using the public example
+For a Linux glibc release, run `APP_VERSION=0.1.18-c.3 pnpm run build` in a clean checkout using the public example
 environment, then run `node scripts/archive.mjs`. The archive task requires the
 submodule pin to match the exact official stable tag, never a nightly or branch tip.
 Publish the resulting
 `t3-linux-<arch>.tar.gz` as a regular GitHub release tagged
 `v<upstream version>-c.<revision>`. The archive includes the patched PWA
 and platform runtime dependencies. Run with Node 26: `node bin.mjs serve`.
+
+## Project Notes
+
+Open **Notes** in the right panel to create, search, edit and preview Markdown notes.
+The active environment stores notes in its server database, not in the Git checkout.
+Threads and worktrees belonging to the same T3 project share notes. Clients with access
+to that project on the same server can read them; notes are not a private secrets vault.
+
+Use **Save to Notes** on a message to copy its text into a new note. **Attach to chat**
+copies a snapshot into the current draft for you to edit or remove before sending.
+Notes are never added automatically to agent context.
+
+Run `pnpm test:notes` with Playwright Chromium installed. The suite covers SQLite
+revision checks, draft recovery, right-panel behavior and the chat-to-note round trip.
+Open panels refresh every 10 seconds while visible and on window focus. If another
+client edits the same note, save your draft as a new note or use the server version.
 
 ## Per-thread orchestration (MCP)
 

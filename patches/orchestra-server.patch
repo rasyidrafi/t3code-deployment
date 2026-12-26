@@ -49,7 +49,7 @@ index 98d084b23d..ee2b357f5a 100644
    | ThreadLaunchService.ThreadLaunchService
    | GitVcsDriver.GitVcsDriver
 diff --git a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
-index 1794b18e12..f80c14a94b 100644
+index 1794b18e12..29e5a20f7b 100644
 --- a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 @@ -43,6 +43,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -60,7 +60,7 @@ index 1794b18e12..f80c14a94b 100644
  import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
  import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
  import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-@@ -309,6 +310,39 @@ describe("orchestrator MCP toolkit", () => {
+@@ -309,6 +310,40 @@ describe("orchestrator MCP toolkit", () => {
                Effect.provideService(McpSchema.McpServerClient, client),
              );
  
@@ -81,7 +81,8 @@ index 1794b18e12..f80c14a94b 100644
 +          models: [{ ...model, remaining: 1 }],
 +        });
 +        expect(
-+          (yield* invoke("orchestrator_brief", { content: "Acceptance criteria" })).structuredContent,
++          (yield* invoke("orchestrator_brief", { content: "Acceptance criteria" }))
++            .structuredContent,
 +        ).toMatchObject({ revision: 1 });
 +        expect(
 +          (yield* invoke("orchestrator_brief", { append: "\nReplay" })).structuredContent,
@@ -100,7 +101,7 @@ index 1794b18e12..f80c14a94b 100644
          const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
          const delegatedCall = yield* invoke("delegate_task", {
            task: delegatedPrompt,
-@@ -441,6 +475,23 @@ describe("orchestrator MCP toolkit", () => {
+@@ -441,6 +476,23 @@ describe("orchestrator MCP toolkit", () => {
            ),
          ).toBe(true);
  
@@ -124,7 +125,7 @@ index 1794b18e12..f80c14a94b 100644
          const recordReadCountBefore = threadRecordReads.length;
          const pendingStatusCall = yield* invoke("task_status", {
            taskId: delegated.taskId,
-@@ -744,6 +795,7 @@ describe("orchestrator MCP toolkit", () => {
+@@ -744,6 +796,7 @@ describe("orchestrator MCP toolkit", () => {
            Effect.withTracer(tracer),
          );
          expect(capabilities.isError).not.toBe(true);
@@ -132,7 +133,7 @@ index 1794b18e12..f80c14a94b 100644
          expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
          // The caller check reads only the thread row, never its history.
          expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
-@@ -751,6 +803,13 @@ describe("orchestrator MCP toolkit", () => {
+@@ -751,6 +804,13 @@ describe("orchestrator MCP toolkit", () => {
          );
          const runReadsBeforeStatus = runReads.length;
          const transferReadsBeforeStatus = transferReads.length;

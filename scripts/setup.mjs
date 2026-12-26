@@ -30,7 +30,10 @@ if (!existsSync("t3code/.git")) {
   }
 }
 
-for (const name of ["openai-transcription", "web-cli-build", "pwa-window-controls", "community-branding", "orchestra-server"]) {
+for (const name of [
+  "openai-transcription", "web-cli-build", "pwa-window-controls", "community-branding",
+  "orchestra-server", "project-notes-server", "project-notes-web", "project-notes-chat",
+]) {
   const file = `../patches/${name}.patch`;
   const applied = spawnSync("git", ["apply", "--reverse", "--check", file], { cwd: "t3code" });
   if (applied.status !== 0) sub("apply", file);

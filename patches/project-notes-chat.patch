@@ -1,0 +1,160 @@
+diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
+index 82fb81fc8b..f7c7b78a17 100644
+--- a/apps/web/src/components/ChatView.browser.test.tsx
++++ b/apps/web/src/components/ChatView.browser.test.tsx
+@@ -1263,6 +1263,28 @@ it("opening the right panel keeps the chat on screen", async () => {
+   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+ });
+ 
++it("keeps project notes out of the composer until explicitly attached", async () => {
++  const thread = threadWithHistory("thread-notes", 1);
++  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  using _environment = installFakeEnvironment([thread]);
++  const content = "Answer 0 for thread-notes.";
++  await page.viewport(1400, 900);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  const composer = page.getByTestId("composer-editor");
++  await expect.element(composer).toBeVisible();
++  await composer.fill("Please check:");
++  await page.getByRole("button", { name: "Open project notes" }).click();
++  await expect.element(page.getByRole("button", { name: "New note" })).toBeVisible();
++  await page.getByRole("button", { name: "Save to Notes" }).last().click();
++  await expect.element(page.getByText("Saved to Notes")).toBeVisible();
++  await page.getByRole("button", { name: /Answer 0 for thread-notes/ }).click();
++  expect(readComposerDraftPrompt(ref)).toBe("Please check:");
++  await page.getByRole("button", { name: "Attach to chat" }).click();
++  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toContain(content));
++  await vi.waitFor(() => expect(composer.element().textContent).toContain(content));
++  expect(readComposerDraftPrompt(ref)).toContain("Please check:\n\n" + content);
++});
++
+ it("leaves a deleted thread's link when the environment has no other threads", async () => {
+   const deleted = { ...threadWithHistory("thread-deleted", 1), deleted: true as const };
+   using _environment = installFakeEnvironment([deleted]);
+diff --git a/apps/web/src/components/chat/MessageSaveToNotesButton.tsx b/apps/web/src/components/chat/MessageSaveToNotesButton.tsx
+new file mode 100644
+index 0000000000..63008dfd04
+--- /dev/null
++++ b/apps/web/src/components/chat/MessageSaveToNotesButton.tsx
+@@ -0,0 +1,71 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useGT } from "gt-react";
++import { NotebookPenIcon } from "lucide-react";
++import { useRef, useState } from "react";
++
++import { projectNotesApi } from "../../lib/projectNotesApi";
++import { randomUUID } from "../../lib/utils";
++import { readThreadShell } from "../../state/entities";
++import { refreshProjectNotes } from "../notes/useProjectNotes";
++import { Button } from "../ui/button";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { toastManager } from "../ui/toast";
++
++export function MessageSaveToNotesButton({
++  threadRef,
++  text,
++}: {
++  threadRef: ScopedThreadRef | null;
++  text: string;
++}) {
++  const gt = useGT();
++  const savingRef = useRef(false);
++  const [saving, setSaving] = useState(false);
++  if (!threadRef || !text.trim()) return null;
++
++  const label = saving ? gt`Saving to Notes…` : gt`Save to Notes`;
++  const save = async () => {
++    if (savingRef.current) return;
++    const thread = readThreadShell(threadRef);
++    if (!thread) {
++      toastManager.add({ type: "error", title: gt`Could not find the project for this chat` });
++      return;
++    }
++
++    savingRef.current = true;
++    setSaving(true);
++    try {
++      await projectNotesApi(threadRef.environmentId).save({
++        projectId: thread.projectId,
++        id: randomUUID(),
++        content: text,
++        revision: 0,
++      });
++      refreshProjectNotes(threadRef.environmentId, thread.projectId);
++      toastManager.add({ type: "success", title: gt`Saved to Notes` });
++    } catch {
++      toastManager.add({ type: "error", title: gt`Could not save to Notes` });
++    } finally {
++      savingRef.current = false;
++      setSaving(false);
++    }
++  };
++
++  return (
++    <SharedTooltipTrigger
++      label={label}
++      render={
++        <Button
++          type="button"
++          size="xs"
++          variant="ghost-muted"
++          aria-label={label}
++          disabled={saving}
++          onClick={() => void save()}
++        />
++      }
++    >
++      <NotebookPenIcon className="size-3" />
++    </SharedTooltipTrigger>
++  );
++}
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index 87205d86e5..7fb04ddd1c 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -28,6 +28,7 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
+ import { McpAppFrame } from "./McpAppFrame";
+ import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+ import { MessageCopyButton } from "./MessageCopyButton";
++import { MessageSaveToNotesButton } from "./MessageSaveToNotesButton";
+ import { AssistantCitationSource } from "./AssistantCitationSource";
+ import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+ import { cn } from "~/lib/utils";
+@@ -299,6 +300,9 @@ function AssistantMessageMeta({
+         showCopyButton={showCopyButton}
+         streaming={copyStreaming}
+       />
++      {!copyStreaming && !message.streaming && (
++        <MessageSaveToNotesButton threadRef={ctx.threadRef} text={message.text ?? ""} />
++      )}
+       {projectedItem?.item.type === "assistant_message" ? (
+         <AssistantForkButton projectedItem={projectedItem} />
+       ) : null}
+diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+index fe5c814e8d..460ad109da 100644
+--- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
++++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+@@ -72,6 +72,7 @@ import {
+ } from "./SnapShotAttachmentDetails";
+ import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
+ import { MessageCopyButton } from "./MessageCopyButton";
++import { MessageSaveToNotesButton } from "./MessageSaveToNotesButton";
+ import { promptLinkFor } from "../promptLinks/copyPromptLink";
+ import { PierreEntryIcon } from "./PierreEntryIcon";
+ import { formatBytes } from "../../lib/formatBytes";
+@@ -557,6 +558,7 @@ function AutomationMessageRow({
+                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+               )}
+               <MessageCopyButton text={text} variant="ghost" />
++              <MessageSaveToNotesButton threadRef={ctx.threadRef} text={text} />
+               {promptLink !== null && (
+                 <MessageCopyButton
+                   text={promptLink}
+@@ -1120,6 +1122,7 @@ function UserTimelineRow({
+             variant="ghost"
+           />
+         )}
++        <MessageSaveToNotesButton threadRef={ctx.threadRef} text={plainText} />
+         {promptLink !== null && (
+           <MessageCopyButton
+             text={promptLink}

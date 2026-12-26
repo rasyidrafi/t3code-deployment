@@ -53,7 +53,7 @@ index c2dc3f3c38..de62f5b0e4 100644
                  ? cn(
                      "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
                      reserveTitleBarControlInset &&
-@@ -4228,7 +4230,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4228,6 +4230,6 @@ export default function ChatView(props: ChatViewProps) {
                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
              )}
            >
@@ -61,7 +61,6 @@ index c2dc3f3c38..de62f5b0e4 100644
 +            {hasTitleBar && rightPanelControlsAtRoot ? (
                <span
                  aria-hidden
-                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
 index 0933370c41..13b31ef8bb 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx

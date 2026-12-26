@@ -1,0 +1,1379 @@
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index a27a0ea46d..d8b16d7dad 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -62,6 +62,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+   switch (surface.kind) {
+     case "diff":
+     case "files":
++    case "notes":
+     case "pull-requests":
+     case "subagents":
+       return surface.id === surface.kind;
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index de62f5b0e4..a351840039 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2910,6 +2910,7 @@ export default function ChatView(props: ChatViewProps) {
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
+     addFilesSurfaceStable,
++    addNotesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+     addSubagentsSurfaceStable,
+@@ -4085,6 +4086,7 @@ export default function ChatView(props: ChatViewProps) {
+       serverThreadRef={routeKind === "server" ? routeThreadRef : null}
+       environmentId={activeThread.environmentId}
+       visible={rightPanelOpen}
++      notesProjectId={activeProject?.id}
+       composerDraftTarget={composerDraftTarget}
+       keybindings={keybindings}
+       previewScripts={activeProject ? activeProjectScripts : undefined}
+@@ -4149,6 +4151,8 @@ export default function ChatView(props: ChatViewProps) {
+     onToggleTerminal: toggleTerminalVisibilityStable,
+     onToggleThreadPanel: toggleThreadPanelStable,
+     onToggleRightPanel: toggleRightPanelStable,
++    onOpenNotes: addNotesSurfaceStable,
++    notesAvailable: activeProject !== null,
+   } satisfies PanelLayoutControlsProps;
+   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
+     keybindings,
+@@ -4233,7 +4237,7 @@ export default function ChatView(props: ChatViewProps) {
+             {hasTitleBar && rightPanelControlsAtRoot ? (
+               <span
+                 aria-hidden
+-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
++                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-36 [-webkit-app-region:no-drag]"
+               />
+             ) : null}
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+@@ -4992,6 +4996,8 @@ export default function ChatView(props: ChatViewProps) {
+           onAddTerminal={addTerminalSurfaceStable}
+           onAddDiff={addDiffSurfaceStable}
+           onAddFiles={addFilesSurfaceStable}
++          onAddNotes={addNotesSurfaceStable}
++          notesAvailable={activeProject !== null}
+           onAddPullRequest={addPullRequestSurfaceStable}
+           onAddPullRequests={addPullRequestsSurfaceStable}
+           onAddDevice={addDeviceSurfaceStable}
+diff --git a/apps/web/src/components/RightPanelTabs.browser.test.tsx b/apps/web/src/components/RightPanelTabs.browser.test.tsx
+index 848da698e9..0ad0be8948 100644
+--- a/apps/web/src/components/RightPanelTabs.browser.test.tsx
++++ b/apps/web/src/components/RightPanelTabs.browser.test.tsx
+@@ -157,6 +157,43 @@ async function pressModT() {
+ }
+ 
+ describe("add surface launcher", () => {
++  it("offers Notes directly in an empty panel", async () => {
++    const onAddNotes = vi.fn();
++    await using screen = await render(
++      panel(DIFF_SURFACE, [], { activeSurfaceId: null, onAddNotes, notesAvailable: true }),
++    );
++    await screen
++      .getByRole("group", { name: "Open a surface" })
++      .getByRole("button", { name: /^Notes\b/ })
++      .click();
++    expect(onAddNotes).toHaveBeenCalledTimes(1);
++  });
++
++  it.each(["inline", "sheet"] as const)("offers Notes in the %s add menu", async (mode) => {
++    const onAddNotes = vi.fn();
++    await using screen = await render(
++      panel(DIFF_SURFACE, [DIFF_SURFACE, { id: "notes", kind: "notes" }], {
++        mode,
++        onAddNotes,
++        notesAvailable: true,
++      }),
++    );
++    await expect.element(screen.getByRole("button", { name: "Notes", exact: true })).toBeVisible();
++    await screen.getByRole("button", { name: "Add panel surface" }).click();
++    await page.getByRole("menuitem", { name: /^Notes\b/ }).click();
++    expect(onAddNotes).toHaveBeenCalledTimes(1);
++  });
++
++  it("disables Notes in the add menu without a project", async () => {
++    const onAddNotes = vi.fn();
++    await using screen = await render(
++      panel(DIFF_SURFACE, [DIFF_SURFACE], { onAddNotes, notesAvailable: false }),
++    );
++    await screen.getByRole("button", { name: "Add panel surface" }).click();
++    await expect.element(page.getByRole("menuitem", { name: /^Notes\b/ })).toBeDisabled();
++    expect(onAddNotes).not.toHaveBeenCalled();
++  });
++
+   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {
+     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+     const onAddFiles = vi.fn();
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 13b31ef8bb..1763ec85a8 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -50,6 +50,7 @@ import {
+   Files,
+   Globe2,
+   MessagesSquare,
++  NotebookPen,
+   Plus,
+   TerminalSquare,
+   Volume2Icon,
+@@ -177,6 +178,9 @@ export interface RightPanelTabsProps {
+   onAddTerminal: () => void;
+   onAddDiff: () => void;
+   onAddFiles: () => void;
++  /** Absent on pages that do not offer project notes. */
++  onAddNotes?: (() => void) | undefined;
++  notesAvailable?: boolean | undefined;
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
+@@ -372,6 +376,8 @@ function RightPanelEmptyState(props: {
+   onAddTerminal: () => void;
+   onAddDiff: () => void;
+   onAddFiles: () => void;
++  onAddNotes?: (() => void) | undefined;
++  notesAvailable?: boolean | undefined;
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
+@@ -419,6 +425,18 @@ function RightPanelEmptyState(props: {
+       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.files),
+       onClick: props.onAddFiles,
+     },
++    ...(props.onAddNotes
++      ? [
++          {
++            label: msg("Notes"),
++            icon: NotebookPen,
++            shortcut: "N",
++            available: props.notesAvailable === true,
++            disabledReason: messages(msg("Notes require a project.")),
++            onClick: props.onAddNotes,
++          },
++        ]
++      : []),
+     {
+       label: msg("Diff"),
+       icon: FileDiff,
+@@ -666,6 +684,8 @@ function surfaceTitle(
+       return resolve(msg("Diff"));
+     case "files":
+       return resolve(msg("Files"));
++    case "notes":
++      return resolve(msg("Notes"));
+     case "file":
+       return surface.relativePath.slice(
+         Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
+@@ -762,6 +782,8 @@ function SurfaceIcon({
+       return <FileDiff className="size-3 shrink-0" />;
+     case "files":
+       return <Files className="size-3 shrink-0" />;
++    case "notes":
++      return <NotebookPen className="size-3 shrink-0" />;
+     case "file":
+       return (
+         <PierreEntryIcon
+@@ -1394,6 +1416,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+       disabledReason: messages(SURFACE_DISABLED_REASONS.files),
+       onClick: props.onAddFiles,
+     },
++    ...(props.onAddNotes
++      ? [
++          {
++            label: msg("Notes"),
++            icon: NotebookPen,
++            shortcut: "N",
++            available: props.notesAvailable === true,
++            disabledReason: messages(msg("Notes require a project.")),
++            onClick: props.onAddNotes,
++          },
++        ]
++      : []),
+     {
+       label: msg("Diff"),
+       icon: FileDiff,
+@@ -1995,6 +2029,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+             onAddTerminal={props.onAddTerminal}
+             onAddDiff={props.onAddDiff}
+             onAddFiles={props.onAddFiles}
++            onAddNotes={props.onAddNotes}
++            notesAvailable={props.notesAvailable}
+             onAddPullRequest={props.onAddPullRequest}
+             onAddPullRequests={props.onAddPullRequests}
+             onAddDevice={props.onAddDevice}
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index 5bbb6fe4c3..5ef4c6728f 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -323,7 +323,7 @@ export const ChatHeader = memo(function ChatHeader({
+       ref={breadcrumbContainerRef}
+       className={cn(
+         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+-        rightPanelOpen ? "pr-10" : "pr-24",
++        rightPanelOpen ? "pr-10" : "pr-32",
+       )}
+       onContextMenu={handleHeaderContextMenu}
+     >
+diff --git a/apps/web/src/components/chat/PanelLayoutControls.tsx b/apps/web/src/components/chat/PanelLayoutControls.tsx
+index 75c51d6a42..b6b1ccbe63 100644
+--- a/apps/web/src/components/chat/PanelLayoutControls.tsx
++++ b/apps/web/src/components/chat/PanelLayoutControls.tsx
+@@ -1,4 +1,5 @@
+ import {
++  NotebookPen,
+   PanelBottomIcon,
+   PanelRightIcon,
+   SquareMenuIcon,
+@@ -16,6 +17,7 @@ import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+ import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
+ import { useMobileSidebarSheetMounted } from "../ui/sidebar";
+ import { Toggle } from "../ui/toggle";
++import { Button } from "../ui/button";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
+ 
+@@ -26,6 +28,7 @@ export interface PanelLayoutControlsProps {
+   showThreadPanelControl?: boolean;
+   showTerminalControl?: boolean;
+   showRightPanelControl?: boolean;
++  showNotesControl?: boolean;
+   terminalAvailable: boolean;
+   terminalOpen: boolean;
+   terminalShortcutLabel: string | null;
+@@ -40,12 +43,15 @@ export interface PanelLayoutControlsProps {
+   onToggleTerminal: () => void;
+   onToggleThreadPanel: () => void;
+   onToggleRightPanel: () => void;
++  onOpenNotes?: (() => void) | undefined;
++  notesAvailable?: boolean;
+ }
+ 
+ export const PanelLayoutControls = memo(function PanelLayoutControls({
+   showThreadPanelControl = true,
+   showTerminalControl = true,
+   showRightPanelControl = true,
++  showNotesControl = true,
+   terminalAvailable,
+   terminalOpen,
+   terminalShortcutLabel,
+@@ -60,6 +66,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
+   onToggleTerminal,
+   onToggleThreadPanel,
+   onToggleRightPanel,
++  onOpenNotes,
++  notesAvailable,
+ }: PanelLayoutControlsProps) {
+   const gt = useGT();
+   const ownerDocument = useOwnerWindow().document;
+@@ -100,6 +108,24 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
+       data-panel-layout-controls
+     >
+       {showThreadPanelControl ? threadPanelControl : null}
++      {showNotesControl && onOpenNotes ? (
++        <SharedTooltipTrigger
++          render={<span className="flex shrink-0" />}
++          label={notesAvailable ? gt`Open project notes` : gt`Notes require a project.`}
++          side="bottom"
++        >
++          <Button
++            type="button"
++            variant="ghost"
++            size="icon-sm"
++            aria-label={gt`Open project notes`}
++            disabled={!notesAvailable}
++            onClick={onOpenNotes}
++          >
++            <NotebookPen className="size-4" />
++          </Button>
++        </SharedTooltipTrigger>
++      ) : null}
+       {showTerminalControl ? (
+         <SharedTooltipTrigger
+           render={<span className="flex shrink-0" />}
+@@ -218,7 +244,12 @@ export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
+       )}
+       data-workspace-titlebar-controls
+     >
+-      <PanelLayoutControls {...props} showTerminalControl={false} showRightPanelControl={false} />
++      <PanelLayoutControls
++        {...props}
++        showTerminalControl={false}
++        showRightPanelControl={false}
++        showNotesControl={false}
++      />
+     </div>
+   );
+ }
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index 5579c7822a..dda90341b6 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -49,6 +49,9 @@ const DevicePanel = lazyPanel(async () => ({
+   default: (await import("../device/DevicePanel")).DevicePanel,
+ }));
+ const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
++const ProjectNotesPanel = lazyPanel(async () => ({
++  default: (await import("../notes/ProjectNotesPanel")).ProjectNotesPanel,
++}));
+ const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
+ 
+ type RightPanelTerminalProps = Omit<
+@@ -86,6 +89,7 @@ interface RightPanelSurfaceContentProps {
+   /** Null for a new thread that has no server thread yet. */
+   readonly serverThreadRef: ScopedThreadRef | null;
+   readonly environmentId: EnvironmentId;
++  readonly notesProjectId?: ProjectId | undefined;
+   readonly visible: boolean;
+   readonly composerDraftTarget: ScopedThreadRef | DraftId;
+   readonly keybindings: ResolvedKeybindingsConfig;
+@@ -253,6 +257,17 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+   const gt = useGT();
+   if (surface === null) return null;
+   switch (surface.kind) {
++    case "notes":
++      return props.notesProjectId === undefined ? null : (
++        <Suspense fallback={null}>
++          <ProjectNotesPanel
++            key={scopedThreadKey(threadRef)}
++            environmentId={threadRef.environmentId}
++            projectId={props.notesProjectId}
++            threadId={threadRef.threadId}
++          />
++        </Suspense>
++      );
+     case "preview":
+       return (
+         <Suspense fallback={null}>
+diff --git a/apps/web/src/components/chat/useRightPanelActions.ts b/apps/web/src/components/chat/useRightPanelActions.ts
+index 7f0bce5ab7..f8d118713f 100644
+--- a/apps/web/src/components/chat/useRightPanelActions.ts
++++ b/apps/web/src/components/chat/useRightPanelActions.ts
+@@ -176,6 +176,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     useRightPanelStore.getState().open(activeThreadRef, "files");
+   };
+   const addFilesSurfaceStable = useStableCallback(addFilesSurface);
++  const addNotesSurfaceStable = useStableCallback(() => {
++    if (!activeThreadRef || !activeProject) return;
++    useRightPanelStore.getState().open(activeThreadRef, "notes");
++  });
+   const addPullRequestsSurface = () => {
+     if (!activeThreadRef || !pullRequestsSurfaceAvailable) return;
+     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
+@@ -372,6 +376,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
+     addFilesSurfaceStable,
++    addNotesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+     addSubagentsSurfaceStable,
+diff --git a/apps/web/src/components/notes/ProjectNotesPanel.tsx b/apps/web/src/components/notes/ProjectNotesPanel.tsx
+new file mode 100644
+index 0000000000..77172ef8d6
+--- /dev/null
++++ b/apps/web/src/components/notes/ProjectNotesPanel.tsx
+@@ -0,0 +1,416 @@
++import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { T, useGT, Var } from "gt-react";
++import { ArrowLeft, NotebookPen, Paperclip, Plus, Search, Trash2 } from "lucide-react";
++import { useState } from "react";
++
++import { attachProjectNote } from "../../lib/attachProjectNote";
++import ChatMarkdown from "../ChatMarkdown";
++import {
++  AlertDialog,
++  AlertDialogClose,
++  AlertDialogDescription,
++  AlertDialogFooter,
++  AlertDialogHeader,
++  AlertDialogPopup,
++  AlertDialogTitle,
++} from "../ui/alert-dialog";
++import { Button } from "../ui/button";
++import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
++import { noteConflict } from "./projectNotesSession";
++import { projectNotesScopeKey, useProjectNotes } from "./useProjectNotes";
++
++interface Props {
++  environmentId: EnvironmentId;
++  projectId: ProjectId;
++  threadId: ThreadId;
++}
++
++function noteSummary(content: string) {
++  const [first = "", ...rest] = content.trim().split(/\r?\n/);
++  return {
++    title: first.replace(/^#{1,6}\s+/, "").trim(),
++    preview: rest.join(" ").trim(),
++  };
++}
++
++export function ProjectNotesPanel(props: Props) {
++  return <NotesBody key={projectNotesScopeKey(props.environmentId, props.projectId)} {...props} />;
++}
++
++function NotesBody({ environmentId, projectId, threadId }: Props) {
++  const gt = useGT();
++  const { state, session } = useProjectNotes(environmentId, projectId);
++  const [search, setSearch] = useState("");
++  const [preview, setPreview] = useState(false);
++  const [feedback, setFeedback] = useState<{ id: string; message: string; error?: boolean }>();
++  const [deleteTarget, setDeleteTarget] = useState<{
++    id: string;
++    revision: number;
++    title: string;
++  }>();
++
++  const id = state.selected;
++  const server = state.notes.find((note) => note.id === id);
++  const draft = id ? state.drafts[id] : undefined;
++  const content = draft?.content ?? server?.content ?? "";
++  const hasEditor = Boolean(id && (draft || server));
++  const conflict = Boolean(draft && state.loaded && noteConflict(draft, state.notes));
++  const query = search.trim().toLocaleLowerCase();
++  const notes = [
++    ...Object.values(state.drafts)
++      .filter((item) => !state.notes.some((note) => note.id === item.id))
++      .map((item) => ({ ...item, updatedAt: "" })),
++    ...state.notes.map((note) => ({
++      ...note,
++      content: state.drafts[note.id]?.content ?? note.content,
++    })),
++  ]
++    .sort(
++      (a, b) =>
++        Number(Boolean(state.drafts[b.id])) - Number(Boolean(state.drafts[a.id])) ||
++        b.updatedAt.localeCompare(a.updatedAt),
++    )
++    .filter((note) => !query || note.content.toLocaleLowerCase().includes(query));
++
++  function open(noteId: string | null) {
++    setPreview(false);
++    setFeedback(undefined);
++    session.select(noteId);
++  }
++
++  return (
++    <section
++      aria-label={gt`Project notes`}
++      className="@container/notes flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
++    >
++      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
++        {hasEditor && (
++          <Button
++            size="icon-xs"
++            variant="ghost"
++            aria-label={gt`Back to notes`}
++            title={gt`Back to notes`}
++            className="@min-[36rem]/notes:hidden"
++            onClick={() => open(null)}
++          >
++            <ArrowLeft />
++          </Button>
++        )}
++        <h2 className="me-auto flex items-center gap-2 text-sm font-semibold">
++          <NotebookPen className="size-4 text-muted-foreground" aria-hidden="true" />
++          <T>Notes</T>
++        </h2>
++        <Button
++          size="compact"
++          variant="outline"
++          onClick={() => {
++            setSearch("");
++            setPreview(false);
++            setFeedback(undefined);
++            session.add();
++          }}
++        >
++          <Plus /> <T>New note</T>
++        </Button>
++      </header>
++
++      {state.refreshError && (
++        <div
++          role="status"
++          className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground"
++        >
++          <T>Couldn't refresh notes. Local edits are still available.</T>
++          <Button variant="ghost" size="compact" onClick={() => void session.refresh()}>
++            <T>Refresh</T>
++          </Button>
++        </div>
++      )}
++      {state.storageError && (
++        <p
++          role="alert"
++          className="shrink-0 border-b border-border/60 px-3 py-2 text-xs text-destructive"
++        >
++          <T>
++            Local draft recovery is unavailable. Keep this window open until changes are saved, or
++            copy your text before leaving.
++          </T>
++        </p>
++      )}
++
++      <div className="flex min-h-0 flex-1">
++        <div
++          className={`${hasEditor ? "hidden @min-[36rem]/notes:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col @min-[36rem]/notes:max-w-64 @min-[36rem]/notes:border-e @min-[36rem]/notes:border-border/60`}
++        >
++          <div className="shrink-0 px-3 py-2">
++            <InputGroup>
++              <InputGroupInput
++                type="search"
++                size="compact"
++                aria-label={gt`Search notes`}
++                placeholder={gt`Search notes…`}
++                value={search}
++                onChange={(event) => setSearch(event.target.value)}
++              />
++              <InputGroupAddon>
++                <Search className="size-3.5 text-muted-foreground" aria-hidden="true" />
++              </InputGroupAddon>
++            </InputGroup>
++          </div>
++          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3">
++            {notes.length > 0 ? (
++              <ul className="space-y-1.5">
++                {notes.map((note) => {
++                  const summary = noteSummary(note.content);
++                  const local = state.drafts[note.id];
++                  const attention =
++                    state.saveErrors[note.id] ||
++                    (local && state.loaded && noteConflict(local, state.notes));
++                  return (
++                    <li key={note.id}>
++                      <button
++                        type="button"
++                        aria-current={id === note.id ? "true" : undefined}
++                        onClick={() => open(note.id)}
++                        className="block w-full min-w-0 rounded-md border border-border/60 bg-card/50 px-2.5 py-2 text-start transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-ring aria-current:border-ring/40 aria-current:bg-accent/65"
++                      >
++                        <span className="block truncate text-xs font-medium">
++                          {summary.title || gt`Untitled note`}
++                        </span>
++                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
++                          {summary.preview || gt`No additional text`}
++                        </span>
++                        {local && (
++                          <span
++                            className={`mt-1 block text-3xs ${attention ? "text-destructive" : "text-muted-foreground"}`}
++                          >
++                            {attention ? gt`Needs attention` : gt`Draft`}
++                          </span>
++                        )}
++                      </button>
++                    </li>
++                  );
++                })}
++              </ul>
++            ) : (
++              <p className="px-1 py-5 text-center text-xs text-muted-foreground">
++                {!state.loaded
++                  ? state.refreshError
++                    ? gt`Notes unavailable`
++                    : gt`Loading notes…`
++                  : query
++                    ? gt`No matching notes`
++                    : gt`No notes yet`}
++              </p>
++            )}
++          </div>
++        </div>
++
++        {hasEditor && id ? (
++          <div key={id} className="flex min-h-0 min-w-0 flex-1 flex-col">
++            <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-3 py-2">
++              <div
++                role="group"
++                aria-label={gt`Markdown mode`}
++                className="me-auto flex items-center rounded-md bg-muted/70 p-0.5"
++              >
++                <Button
++                  variant="ghost"
++                  size="compact"
++                  aria-pressed={!preview}
++                  onClick={() => setPreview(false)}
++                >
++                  <T>Edit</T>
++                </Button>
++                <Button
++                  variant="ghost"
++                  size="compact"
++                  aria-pressed={preview}
++                  onClick={() => setPreview(true)}
++                >
++                  <T>Preview</T>
++                </Button>
++              </div>
++              <Button
++                variant="ghost"
++                size="compact"
++                disabled={!content.trim() || state.deleting === id}
++                onClick={() => {
++                  try {
++                    attachProjectNote({ environmentId, threadId, content });
++                    setFeedback({ id, message: gt`Attached to chat.` });
++                  } catch (error) {
++                    setFeedback({
++                      id,
++                      message:
++                        error instanceof Error && error.message
++                          ? error.message
++                          : gt`Couldn't attach this note.`,
++                      error: true,
++                    });
++                  }
++                }}
++              >
++                <Paperclip /> <T>Attach to chat</T>
++              </Button>
++              <Button
++                variant="ghost-destructive"
++                size="icon-xs"
++                aria-label={gt`Delete note`}
++                title={gt`Delete note`}
++                disabled={conflict || state.saving === id || state.deleting !== null}
++                onClick={() =>
++                  setDeleteTarget({
++                    id,
++                    revision: server?.revision ?? 0,
++                    title: noteSummary(content).title || gt`Untitled note`,
++                  })
++                }
++              >
++                <Trash2 />
++              </Button>
++            </div>
++
++            {conflict && (
++              <div
++                role="alert"
++                className="shrink-0 border-b border-border/60 px-3 py-2 text-xs text-destructive"
++              >
++                {server
++                  ? gt`This note changed on another client. Your draft is still here.`
++                  : gt`This note was deleted on another client. Your draft is still here.`}
++                <div className="mt-1 flex flex-wrap gap-1">
++                  <Button
++                    variant="outline"
++                    size="compact"
++                    disabled={state.deleting === id}
++                    onClick={() => {
++                      setPreview(false);
++                      session.saveCopy(id);
++                    }}
++                  >
++                    <T>Save draft as new note</T>
++                  </Button>
++                  <Button
++                    variant="ghost"
++                    size="compact"
++                    disabled={state.deleting === id}
++                    onClick={() => session.discard(id)}
++                  >
++                    {server ? gt`Use server version` : gt`Discard draft`}
++                  </Button>
++                </div>
++              </div>
++            )}
++            {preview ? (
++              <div className="min-h-0 flex-1 overflow-auto px-3 py-3 text-sm">
++                {content.trim() ? (
++                  <ChatMarkdown
++                    text={content}
++                    cwd={undefined}
++                    environmentId={environmentId}
++                    projectId={projectId}
++                  />
++                ) : (
++                  <p className="text-xs text-muted-foreground">
++                    <T>Nothing to preview yet.</T>
++                  </p>
++                )}
++              </div>
++            ) : (
++              <textarea
++                aria-label={gt`Note Markdown`}
++                placeholder={`${gt`# Note title`}\n\n${gt`Write your note in Markdown…`}`}
++                className="min-h-0 w-full flex-1 resize-none bg-transparent p-3 font-mono text-sm leading-relaxed outline-none placeholder:text-muted-foreground/75 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
++                value={content}
++                readOnly={state.deleting === id}
++                onChange={(event) => session.edit(id, event.target.value)}
++              />
++            )}
++            <footer className="flex shrink-0 flex-wrap items-center gap-x-2 border-t border-border/60 px-3 py-1.5 text-2xs text-muted-foreground">
++              <span role="status">
++                {state.deleting === id
++                  ? gt`Deleting…`
++                  : state.saving === id
++                    ? gt`Saving…`
++                    : conflict
++                      ? gt`Conflict`
++                      : state.saveErrors[id]
++                        ? gt`Couldn't save · draft retained`
++                        : draft
++                          ? draft.revision === 0 && !content.trim()
++                            ? gt`New draft`
++                            : gt`Unsaved changes`
++                          : gt`Saved`}
++              </span>
++              {!conflict &&
++                draft &&
++                (draft.revision > 0 || content.trim() || state.saveErrors[id]) &&
++                state.saving !== id &&
++                state.deleting !== id && (
++                  <Button size="micro" variant="ghost" onClick={() => void session.flush(id)}>
++                    {state.saveErrors[id] ? gt`Retry save` : gt`Save now`}
++                  </Button>
++                )}
++              {feedback?.id === id && (
++                <span
++                  role={feedback.error ? "alert" : "status"}
++                  className={feedback.error ? "text-destructive" : undefined}
++                >
++                  {feedback.message}
++                </span>
++              )}
++            </footer>
++          </div>
++        ) : (
++          <div className="hidden flex-1 place-items-center text-xs text-muted-foreground @min-[36rem]/notes:grid">
++            <T>Select a note or create a new one.</T>
++          </div>
++        )}
++      </div>
++
++      <AlertDialog
++        open={Boolean(deleteTarget)}
++        onOpenChange={(open) => {
++          if (!open) setDeleteTarget(undefined);
++        }}
++      >
++        <AlertDialogPopup>
++          <AlertDialogHeader>
++            <AlertDialogTitle>
++              <T>Delete note?</T>
++            </AlertDialogTitle>
++            <AlertDialogDescription>
++              <T>
++                “<Var>{deleteTarget?.title ?? ""}</Var>” and any local edits will be permanently
++                deleted.
++              </T>
++            </AlertDialogDescription>
++          </AlertDialogHeader>
++          <AlertDialogFooter>
++            <AlertDialogClose render={<Button variant="outline" />}>
++              <T>Cancel</T>
++            </AlertDialogClose>
++            <Button
++              variant="destructive"
++              onClick={async () => {
++                if (!deleteTarget) return;
++                const target = deleteTarget;
++                setDeleteTarget(undefined);
++                setFeedback(undefined);
++                if (!(await session.remove(target.id, target.revision))) {
++                  setFeedback({
++                    id: target.id,
++                    message: gt`Couldn't delete this note. Refresh and try again.`,
++                    error: true,
++                  });
++                }
++              }}
++            >
++              <T>Delete note</T>
++            </Button>
++          </AlertDialogFooter>
++        </AlertDialogPopup>
++      </AlertDialog>
++    </section>
++  );
++}
+diff --git a/apps/web/src/components/notes/projectNotesSession.test.ts b/apps/web/src/components/notes/projectNotesSession.test.ts
+new file mode 100644
+index 0000000000..03bc590aed
+--- /dev/null
++++ b/apps/web/src/components/notes/projectNotesSession.test.ts
+@@ -0,0 +1,166 @@
++import type { ProjectId } from "@t3tools/contracts/baseSchemas";
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++
++import type { ProjectNote } from "../../lib/projectNotesApi";
++import { createNotesSession, noteConflict } from "./projectNotesSession";
++
++const projectId = "project" as ProjectId;
++
++function fixture() {
++  const map = new Map<string, string>();
++  const storage: Storage = {
++    get length() {
++      return map.size;
++    },
++    getItem: (key) => map.get(key) ?? null,
++    setItem: (key, value) => {
++      map.set(key, value);
++    },
++    removeItem: (key) => {
++      map.delete(key);
++    },
++    key: (index) => [...map.keys()][index] ?? null,
++    clear: () => map.clear(),
++  };
++  const notes = new Map<string, ProjectNote>();
++  const api = {
++    list: vi.fn(async () => [...notes.values()]),
++    save: vi.fn(
++      async (input: { projectId: ProjectId; id: string; content: string; revision: number }) => {
++        if (input.revision !== (notes.get(input.id)?.revision ?? 0)) throw new Error("Conflict");
++        const note = { ...input, revision: input.revision + 1, createdAt: "now", updatedAt: "now" };
++        notes.set(note.id, note);
++        return note;
++      },
++    ),
++    remove: vi.fn(async (input: { projectId: ProjectId; id: string; revision: number }) => {
++      if (input.revision !== notes.get(input.id)?.revision) throw new Error("Conflict");
++      notes.delete(input.id);
++    }),
++  };
++  const create = (key = "scope") => createNotesSession(api, projectId, key, () => storage);
++  return { api, notes, create, session: create() };
++}
++
++afterEach(() => {
++  vi.useRealTimers();
++});
++
++describe("project notes session", () => {
++  it("recognizes a committed save even if its response was lost", async () => {
++    const { api, notes, session } = fixture();
++    const id = session.add();
++    session.edit(id, "committed");
++    api.save.mockImplementationOnce(async (input) => {
++      notes.set(id, { ...input, revision: 1, createdAt: "now", updatedAt: "now" });
++      throw new Error("Disconnected before receiving the response");
++    });
++    await session.flush(id);
++    expect(session.snapshot().drafts[id]).toBeUndefined();
++    expect(session.snapshot().saveErrors[id]).toBeUndefined();
++    expect(session.snapshot().notes[0]?.content).toBe("committed");
++  });
++
++  it("debounces edits and serializes edits made during a write with the returned revision", async () => {
++    vi.useFakeTimers();
++    const { api, session } = fixture();
++    const id = session.add();
++    const first = Promise.withResolvers<ProjectNote>();
++    api.save.mockReturnValueOnce(first.promise);
++    session.edit(id, "first keystroke");
++    await vi.advanceTimersByTimeAsync(400);
++    session.edit(id, "first version");
++    await vi.advanceTimersByTimeAsync(599);
++    expect(api.save).not.toHaveBeenCalled();
++    await vi.advanceTimersByTimeAsync(1);
++    expect(api.save).toHaveBeenCalledWith({ projectId, id, revision: 0, content: "first version" });
++    session.edit(id, "second version");
++    await vi.advanceTimersByTimeAsync(600);
++    expect(api.save).toHaveBeenCalledTimes(1);
++    const saved = {
++      projectId,
++      id,
++      revision: 1,
++      content: "first version",
++      createdAt: "now",
++      updatedAt: "now",
++    };
++    api.save.mockResolvedValueOnce({ ...saved, revision: 2, content: "second version" });
++    first.resolve(saved);
++    await session.refresh();
++    expect(api.save).toHaveBeenLastCalledWith({
++      projectId,
++      id,
++      revision: 1,
++      content: "second version",
++    });
++    expect(session.snapshot().drafts[id]).toBeUndefined();
++  });
++
++  it("flushes on switch and teardown, and recovers a rejected draft and selection by scope", async () => {
++    const { api, create, session } = fixture();
++    const first = session.add();
++    session.edit(first, "first note");
++    const second = session.add();
++    session.edit(second, "keep this text");
++    api.save.mockImplementationOnce(async (input) => ({
++      ...input,
++      revision: 1,
++      createdAt: "now",
++      updatedAt: "now",
++    }));
++    api.save.mockRejectedValueOnce(new Error("Offline"));
++    session.flushPending();
++    await session.refresh();
++    expect(api.save).toHaveBeenNthCalledWith(1, {
++      projectId,
++      id: first,
++      revision: 0,
++      content: "first note",
++    });
++    expect(session.snapshot().saveErrors[second]).toBe(true);
++    const restored = create();
++    expect(restored.snapshot().selected).toBe(second);
++    expect(restored.snapshot().drafts[second]?.content).toBe("keep this text");
++    expect(create("other").snapshot().selected).toBeNull();
++    await restored.refresh();
++    await restored.flush(second);
++    expect(restored.snapshot().drafts[second]).toBeUndefined();
++  });
++
++  it("preserves a stale edit after polling and resolves it as a copy without replacing the server note", async () => {
++    const { api, notes, session } = fixture();
++    const id = session.add();
++    session.edit(id, "original");
++    await session.flush(id);
++    session.edit(id, "local change");
++    await api.save({ projectId, id, content: "remote change", revision: 1 });
++    await session.refresh();
++    const draft = session.snapshot().drafts[id];
++    expect(draft && noteConflict(draft, session.snapshot().notes)).toBe(true);
++    await session.flush(id);
++    expect(notes.get(id)?.content).toBe("remote change");
++    session.saveCopy(id);
++    await session.refresh();
++    expect(session.snapshot().drafts[id]).toBeUndefined();
++    expect([...notes.values()].map((note) => note.content)).toEqual([
++      "remote change",
++      "local change",
++    ]);
++  });
++
++  it("does not delete a newer server revision or discard a draft when deletion fails", async () => {
++    const { api, notes, session } = fixture();
++    const id = session.add();
++    session.edit(id, "original");
++    await session.flush(id);
++    session.edit(id, "draft");
++    await api.save({ projectId, id, revision: 1, content: "newer" });
++    expect(await session.remove(id, 1)).toBe(false);
++    expect(session.snapshot().drafts[id]?.content).toBe("draft");
++    expect(notes.get(id)?.revision).toBe(2);
++    session.discard(id);
++    expect(await session.remove(id, 2)).toBe(true);
++    expect(session.snapshot().selected).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/notes/projectNotesSession.ts b/apps/web/src/components/notes/projectNotesSession.ts
+new file mode 100644
+index 0000000000..d4204a4142
+--- /dev/null
++++ b/apps/web/src/components/notes/projectNotesSession.ts
+@@ -0,0 +1,258 @@
++import type { ProjectId } from "@t3tools/contracts/baseSchemas";
++
++import type { ProjectNote, projectNotesApi } from "../../lib/projectNotesApi";
++import { randomUUID } from "../../lib/utils";
++
++interface Draft {
++  id: string;
++  content: string;
++  revision: number;
++}
++
++export interface NotesSnapshot {
++  notes: readonly ProjectNote[];
++  drafts: Readonly<Record<string, Draft>>;
++  selected: string | null;
++  loaded: boolean;
++  refreshError: boolean;
++  saveErrors: Readonly<Record<string, boolean>>;
++  saving: string | null;
++  deleting: string | null;
++  storageError: boolean;
++}
++
++type Recovery = Pick<NotesSnapshot, "drafts" | "selected">;
++
++export function noteConflict(draft: Draft, notes: readonly ProjectNote[]) {
++  const server = notes.find((note) => note.id === draft.id);
++  return server ? server.revision !== draft.revision : draft.revision !== 0;
++}
++
++export function createNotesSession(
++  api: ReturnType<typeof projectNotesApi>,
++  projectId: ProjectId,
++  storageKey: string,
++  storage: () => Storage = () => window.localStorage,
++) {
++  let recovery: Recovery = { drafts: {}, selected: null };
++  let storageError = false;
++  try {
++    const raw = storage().getItem(storageKey);
++    if (raw) {
++      const saved = JSON.parse(raw) as Partial<Recovery>;
++      recovery = {
++        selected: typeof saved.selected === "string" ? saved.selected : null,
++        drafts: Object.fromEntries(
++          Object.entries(saved.drafts ?? {}).filter(
++            ([id, draft]) =>
++              draft?.id === id &&
++              typeof draft.content === "string" &&
++              Number.isSafeInteger(draft.revision) &&
++              draft.revision >= 0,
++          ),
++        ),
++      };
++    }
++  } catch {
++    storageError = true;
++  }
++
++  let state: NotesSnapshot = {
++    ...recovery,
++    storageError,
++    notes: [],
++    loaded: false,
++    refreshError: false,
++    saveErrors: {},
++    saving: null,
++    deleting: null,
++  };
++  const listeners = new Set<() => void>();
++  const pending = new Map<string, ReturnType<typeof setTimeout>>();
++  const queued = new Set<string>();
++  let tail = Promise.resolve();
++  let refreshing: Promise<void> | undefined;
++
++  function publish(update: Partial<NotesSnapshot>, persist = false) {
++    state = { ...state, ...update };
++    if (persist) {
++      try {
++        storage().setItem(
++          storageKey,
++          JSON.stringify({ drafts: state.drafts, selected: state.selected } satisfies Recovery),
++        );
++        state.storageError = false;
++      } catch {
++        state.storageError = true;
++      }
++    }
++    listeners.forEach((listener) => listener());
++  }
++
++  function enqueue(work: () => Promise<void>) {
++    const run = tail.then(work);
++    tail = run.catch(() => {});
++    return run;
++  }
++
++  function clearTimer(id: string) {
++    clearTimeout(pending.get(id));
++    pending.delete(id);
++  }
++
++  function dropDraft(id: string, selected = state.selected) {
++    clearTimer(id);
++    const drafts = { ...state.drafts };
++    delete drafts[id];
++    publish({ drafts, selected, saveErrors: { ...state.saveErrors, [id]: false } }, true);
++  }
++
++  async function refreshNow() {
++    try {
++      const notes = await api.list(projectId);
++      const drafts = { ...state.drafts };
++      const saveErrors = { ...state.saveErrors };
++      let recovered = false;
++      for (const note of notes) {
++        // A request may have reached the server even if its response never reached this client.
++        const draft = drafts[note.id];
++        if (draft && draft.content === note.content && note.revision >= draft.revision) {
++          delete drafts[note.id];
++          delete saveErrors[note.id];
++          clearTimer(note.id);
++          recovered = true;
++        }
++      }
++      publish({ notes, drafts, saveErrors, loaded: true, refreshError: false }, recovered);
++    } catch {
++      publish({ refreshError: true });
++    }
++  }
++
++  function refresh() {
++    refreshing ??= enqueue(refreshNow).finally(() => {
++      refreshing = undefined;
++    });
++    return refreshing;
++  }
++
++  function flush(id: string, allowEmpty = false) {
++    clearTimer(id);
++    if (!state.drafts[id] || queued.has(id) || state.deleting === id) return tail;
++    queued.add(id);
++    return enqueue(async () => {
++      queued.delete(id);
++      const draft = state.drafts[id];
++      if (!draft || state.deleting === id) return;
++      if (state.loaded && noteConflict(draft, state.notes)) return;
++      // Don't create an empty record merely because the user opened a blank editor.
++      if (draft.revision === 0 && !draft.content.trim() && !allowEmpty && !state.saveErrors[id])
++        return;
++      publish({ saving: id, saveErrors: { ...state.saveErrors, [id]: false } });
++      try {
++        const saved = await api.save({ projectId, ...draft });
++        const current = state.drafts[id];
++        const drafts = { ...state.drafts };
++        if (current && current.content !== draft.content) {
++          drafts[id] = { ...current, revision: saved.revision };
++        } else {
++          clearTimer(id);
++          delete drafts[id];
++        }
++        publish({ drafts, notes: [...state.notes.filter((note) => note.id !== id), saved] }, true);
++      } catch {
++        publish({ saveErrors: { ...state.saveErrors, [id]: true } });
++        await refreshNow();
++      } finally {
++        publish({ saving: null });
++      }
++    });
++  }
++
++  function select(id: string | null) {
++    if (state.selected && id !== state.selected) {
++      const previous = state.drafts[state.selected];
++      if (
++        previous?.revision === 0 &&
++        !previous.content &&
++        state.saving !== previous.id &&
++        !queued.has(previous.id) &&
++        !state.saveErrors[previous.id]
++      ) {
++        dropDraft(previous.id);
++      } else if (!state.saveErrors[state.selected]) {
++        void flush(state.selected);
++      }
++    }
++    publish({ selected: id }, true);
++  }
++
++  function add(content?: string) {
++    const id = randomUUID();
++    select(id);
++    publish(
++      { drafts: { ...state.drafts, [id]: { id, content: content ?? "", revision: 0 } } },
++      true,
++    );
++    if (content !== undefined) void flush(id, true);
++    return id;
++  }
++
++  return {
++    snapshot: () => state,
++    subscribe(listener: () => void) {
++      listeners.add(listener);
++      return () => {
++        listeners.delete(listener);
++      };
++    },
++    refresh,
++    select,
++    add,
++    flush,
++    flushPending() {
++      for (const id of pending.keys()) void flush(id);
++    },
++    edit(id: string, content: string) {
++      if (state.deleting === id) return;
++      const revision =
++        state.drafts[id]?.revision ?? state.notes.find((note) => note.id === id)?.revision;
++      if (revision === undefined) return;
++      publish({ drafts: { ...state.drafts, [id]: { id, content, revision } } }, true);
++      clearTimer(id);
++      pending.set(
++        id,
++        setTimeout(() => void flush(id), 600),
++      );
++    },
++    saveCopy(id: string) {
++      const draft = state.drafts[id];
++      if (!draft || state.saving === id || !noteConflict(draft, state.notes)) return;
++      const copy = add(draft.content);
++      dropDraft(id, copy);
++    },
++    discard(id: string) {
++      if (state.saving === id || state.deleting === id) return;
++      dropDraft(id, state.notes.some((note) => note.id === id) ? state.selected : null);
++    },
++    async remove(id: string, revision: number) {
++      if (state.deleting !== null || state.saving === id) return false;
++      publish({ deleting: id });
++      clearTimer(id);
++      let removed = false;
++      await enqueue(async () => {
++        try {
++          if (revision !== 0) await api.remove({ projectId, id, revision });
++          publish({ notes: state.notes.filter((note) => note.id !== id) });
++          dropDraft(id, state.selected === id ? null : state.selected);
++          removed = true;
++        } catch {
++          await refreshNow();
++        } finally {
++          publish({ deleting: null });
++        }
++      });
++      return removed;
++    },
++  };
++}
+diff --git a/apps/web/src/components/notes/useProjectNotes.ts b/apps/web/src/components/notes/useProjectNotes.ts
+new file mode 100644
+index 0000000000..2c0a7f56af
+--- /dev/null
++++ b/apps/web/src/components/notes/useProjectNotes.ts
+@@ -0,0 +1,59 @@
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import { useEffect, useState, useSyncExternalStore } from "react";
++
++import { projectNotesApi } from "../../lib/projectNotesApi";
++import { createNotesSession } from "./projectNotesSession";
++
++const sessions = new Map<string, ReturnType<typeof createNotesSession>>();
++
++export function projectNotesScopeKey(environmentId: EnvironmentId, projectId: ProjectId) {
++  return `t3.project-notes.v1:${JSON.stringify([environmentId, projectId])}`;
++}
++
++export function refreshProjectNotes(environmentId: EnvironmentId, projectId: ProjectId) {
++  void sessions.get(projectNotesScopeKey(environmentId, projectId))?.refresh();
++}
++
++// The panel body is keyed by scope. Sharing the session also keeps writes serialized
++// if a panel closes and reopens before its last request completes.
++export function useProjectNotes(environmentId: EnvironmentId, projectId: ProjectId) {
++  const [session] = useState(() => {
++    const key = projectNotesScopeKey(environmentId, projectId);
++    const existing = sessions.get(key);
++    if (existing) return existing;
++    const created = createNotesSession(projectNotesApi(environmentId), projectId, key);
++    sessions.set(key, created);
++    return created;
++  });
++  const state = useSyncExternalStore(session.subscribe, session.snapshot);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep polling and page lifecycle listeners active only while the panel is mounted.
++  useEffect(() => {
++    const refresh = () => void session.refresh();
++    const flush = () => session.flushPending();
++    const warn = (event: BeforeUnloadEvent) => {
++      const current = session.snapshot();
++      if (!current.storageError || !Object.values(current.drafts).some((draft) => draft.content)) {
++        return;
++      }
++      event.preventDefault();
++      event.returnValue = "";
++    };
++    refresh();
++    const timer = window.setInterval(() => {
++      if (document.visibilityState === "visible") refresh();
++    }, 10_000);
++    window.addEventListener("focus", refresh);
++    window.addEventListener("pagehide", flush);
++    window.addEventListener("beforeunload", warn);
++    return () => {
++      window.clearInterval(timer);
++      window.removeEventListener("focus", refresh);
++      window.removeEventListener("pagehide", flush);
++      window.removeEventListener("beforeunload", warn);
++      flush();
++    };
++  }, [session]);
++
++  return { state, session };
++}
+diff --git a/apps/web/src/lib/attachProjectNote.ts b/apps/web/src/lib/attachProjectNote.ts
+new file mode 100644
+index 0000000000..ac38af73a6
+--- /dev/null
++++ b/apps/web/src/lib/attachProjectNote.ts
+@@ -0,0 +1,25 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++
++import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
++import { readThreadShell } from "../state/entities";
++
++/** Append to the thread's regular draft, not a pending answer or queued-message edit. */
++export function attachProjectNote({
++  environmentId,
++  threadId,
++  content,
++}: ScopedThreadRef & { content: string }): void {
++  if (!content.trim()) throw new Error("This note is empty.");
++
++  const target = scopeThreadRef(environmentId, threadId);
++  const store = useComposerDraftStore.getState();
++  if (!readThreadShell(target) && !store.getDraftSessionByRef(target)) {
++    throw new Error("The target chat is unavailable.");
++  }
++  const prompt = readComposerDraftPrompt(target);
++  if (prompt === null) throw new Error("The target chat draft is unavailable.");
++
++  const separator = !prompt || prompt.endsWith("\n\n") ? "" : prompt.endsWith("\n") ? "\n" : "\n\n";
++  store.setPrompt(target, prompt + separator + content);
++}
+diff --git a/apps/web/src/rightPanelStore.test.ts b/apps/web/src/rightPanelStore.test.ts
+index 2ce1f4f775..2a00efa6a6 100644
+--- a/apps/web/src/rightPanelStore.test.ts
++++ b/apps/web/src/rightPanelStore.test.ts
+@@ -46,6 +46,22 @@ async function reloadRightPanelStore() {
+ }
+ 
+ describe("rightPanelStore", () => {
++  it("opens one Notes tab per thread and restores the active Notes tab", async () => {
++    const { open } = useRightPanelStore.getState();
++    open(refA, "notes");
++    open(refA, "diff");
++    open(refA, "notes");
++    await reloadRightPanelStore();
++
++    const { byThreadKey } = useRightPanelStore.getState();
++    expect(selectThreadRightPanelState(byThreadKey, refA).surfaces).toEqual([
++      { id: "notes", kind: "notes" },
++      { id: "diff", kind: "diff" },
++    ]);
++    expect(selectActiveRightPanelSurface(byThreadKey, refA)?.id).toBe("notes");
++    expect(selectThreadRightPanelState(byThreadKey, refB).surfaces).toEqual([]);
++  });
++
+   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
+     const store = useRightPanelStore.getState();
+     const unhost = hostRightPanel(refB, refA);
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 81e5477c9f..72b3044a35 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -23,6 +23,7 @@ import type { ChatFileAttachment } from "./types";
+ const RIGHT_PANEL_KINDS = [
+   "diff",
+   "files",
++  "notes",
+   "file",
+   "preview",
+   "device",
+@@ -61,6 +62,7 @@ export type RightPanelSurface =
+       splitDirection?: "horizontal" | "vertical";
+     }
+   | { id: "diff"; kind: "diff" }
++  | { id: "notes"; kind: "notes" }
+   | {
+       id: "files";
+       kind: "files";
+@@ -358,6 +360,8 @@ const singletonSurface = (
+       return { id: "diff", kind };
+     case "files":
+       return { id: "files", kind };
++    case "notes":
++      return { id: "notes", kind };
+     case "pull-requests":
+       return { id: "pull-requests", kind };
+     case "subagents":
