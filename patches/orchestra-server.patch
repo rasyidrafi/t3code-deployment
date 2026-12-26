@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
-index 98d084b23d..d7eb9df961 100644
+index 98d084b23d..ee2b357f5a 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
 @@ -121,6 +121,8 @@ import * as Exit from "effect/Exit";
@@ -19,7 +19,15 @@ index 98d084b23d..d7eb9df961 100644
    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
    const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
    const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
-@@ -3722,6 +3725,12 @@ const make = Effect.gen(function* () {
+@@ -3526,6 +3529,7 @@ const make = Effect.gen(function* () {
+         }),
+         features: {
+           appOwnedSubagents: true,
++          orchestration: true,
+           asyncPolling: true,
+           cancellation: true,
+           batchThreadCreation: true,
+@@ -3722,6 +3726,12 @@ const make = Effect.gen(function* () {
                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                      ),
                ),
@@ -32,7 +40,7 @@ index 98d084b23d..d7eb9df961 100644
              );
            const taskEvent = result.storedEvents.find(
              (stored) =>
-@@ -4865,6 +4874,7 @@ export const layer: Layer.Layer<
+@@ -4865,6 +4875,7 @@ export const layer: Layer.Layer<
    | ServerConfig.ServerConfig
    | SecureRandom.SecureRandom
    | Digest.Digest
@@ -41,7 +49,7 @@ index 98d084b23d..d7eb9df961 100644
    | ThreadLaunchService.ThreadLaunchService
    | GitVcsDriver.GitVcsDriver
 diff --git a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
-index 1794b18e12..c5b952fb12 100644
+index 1794b18e12..f80c14a94b 100644
 --- a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 @@ -43,6 +43,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -56,14 +64,14 @@ index 1794b18e12..c5b952fb12 100644
                Effect.provideService(McpSchema.McpServerClient, client),
              );
  
-+        const disabled = yield* invoke("orchestra_configure", {});
++        const disabled = yield* invoke("orchestrator_configure", {});
 +        expect(disabled.isError).toBe(true);
 +        expect(JSON.stringify(disabled.content)).toContain("not enabled");
 +        const toggle = (on: boolean) => Orchestra.toggle(parentThreadId, on);
 +        yield* toggle(true);
 +        expect((yield* invoke("delegate_task", { task: delegatedPrompt })).isError).toBe(true);
 +        const model = { instanceId: codexInstanceId, model: codexModel, maxConcurrent: 1 };
-+        const configured = yield* invoke("orchestra_configure", {
++        const configured = yield* invoke("orchestrator_configure", {
 +          maxConcurrent: 1,
 +          models: [model],
 +        });
@@ -73,19 +81,19 @@ index 1794b18e12..c5b952fb12 100644
 +          models: [{ ...model, remaining: 1 }],
 +        });
 +        expect(
-+          (yield* invoke("orchestra_brief", { content: "Acceptance criteria" })).structuredContent,
++          (yield* invoke("orchestrator_brief", { content: "Acceptance criteria" })).structuredContent,
 +        ).toMatchObject({ revision: 1 });
 +        expect(
-+          (yield* invoke("orchestra_brief", { append: "\nReplay" })).structuredContent,
++          (yield* invoke("orchestrator_brief", { append: "\nReplay" })).structuredContent,
 +        ).toMatchObject({ revision: 2 });
 +        expect(
-+          (yield* invoke("orchestra_board", { tasks: [{ id: "A", title: "Check replay" }] }))
++          (yield* invoke("orchestrator_board", { tasks: [{ id: "A", title: "Check replay" }] }))
 +            .structuredContent,
 +        ).toMatchObject({ summary: { pending: 1 } });
 +        yield* toggle(false);
-+        expect((yield* invoke("orchestra_team", {})).isError).toBe(true);
++        expect((yield* invoke("orchestrator_team", {})).isError).toBe(true);
 +        yield* toggle(true);
-+        expect((yield* invoke("orchestra_brief", {})).structuredContent).toMatchObject({
++        expect((yield* invoke("orchestrator_brief", {})).structuredContent).toMatchObject({
 +          content: "Acceptance criteria\nReplay",
 +        });
 +
@@ -96,12 +104,12 @@ index 1794b18e12..c5b952fb12 100644
            ),
          ).toBe(true);
  
-+        const running = yield* invoke("orchestra_team", { activeOnly: true });
++        const running = yield* invoke("orchestrator_team", { activeOnly: true });
 +        expect(running.structuredContent).toMatchObject({
 +          summary: { total: 1 },
 +          workers: [{ threadId: delegated.childThreadId }],
 +        });
-+        expect((yield* invoke("orchestra_configure", {})).structuredContent).toMatchObject({
++        expect((yield* invoke("orchestrator_configure", {})).structuredContent).toMatchObject({
 +          active: 1,
 +          remaining: 0,
 +          models: [{ active: 1, remaining: 0 }],
@@ -109,22 +117,30 @@ index 1794b18e12..c5b952fb12 100644
 +        const full = yield* invoke("delegate_task", { task: "Rejected before launch" });
 +        expect(JSON.stringify(full.content)).toContain("1/1");
 +        expect(
-+          (yield* invoke("orchestra_board", {
++          (yield* invoke("orchestrator_board", {
 +            tasks: [{ id: "A", workerTaskIds: [delegated.taskId] }],
 +          })).structuredContent,
 +        ).toMatchObject({ tasks: [{ id: "A", title: "Check replay", status: "pending" }] });
          const recordReadCountBefore = threadRecordReads.length;
          const pendingStatusCall = yield* invoke("task_status", {
            taskId: delegated.taskId,
-@@ -751,6 +802,13 @@ describe("orchestrator MCP toolkit", () => {
+@@ -744,6 +795,7 @@ describe("orchestrator MCP toolkit", () => {
+           Effect.withTracer(tracer),
+         );
+         expect(capabilities.isError).not.toBe(true);
++        expect(capabilities.structuredContent).toMatchObject({ features: { orchestration: true } });
+         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
+         // The caller check reads only the thread row, never its history.
+         expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
+@@ -751,6 +803,13 @@ describe("orchestrator MCP toolkit", () => {
          );
          const runReadsBeforeStatus = runReads.length;
          const transferReadsBeforeStatus = transferReads.length;
-+        expect((yield* invoke("orchestra_configure", {})).structuredContent).toMatchObject({
++        expect((yield* invoke("orchestrator_configure", {})).structuredContent).toMatchObject({
 +          active: 0,
 +          remaining: 1,
 +        });
-+        expect((yield* invoke("orchestra_board", {})).structuredContent).toMatchObject({
++        expect((yield* invoke("orchestrator_board", {})).structuredContent).toMatchObject({
 +          summary: { pending: 1 },
 +        });
          const threadRecordReadsBeforeStatus = threadRecordReads.length;
@@ -178,7 +194,7 @@ index dfd0bf6c04..266413fd2f 100644
    const agentThreadId = ThreadId.make("agent-thread");
    const picks: Array<unknown> = [];
 diff --git a/apps/server/src/mcp/toolkits/orchestrator/handlers.ts b/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
-index 8a0a981677..46eb72abe7 100644
+index 8a0a981677..c30f985a08 100644
 --- a/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
 +++ b/apps/server/src/mcp/toolkits/orchestrator/handlers.ts
 @@ -1,4 +1,5 @@
@@ -200,7 +216,7 @@ index 8a0a981677..46eb72abe7 100644
        return yield* service.capabilities(scope, input);
      }),
    ),
-+  orchestra_configure: McpToolAccess.actsAsCaller((input) =>
++  orchestrator_configure: McpToolAccess.actsAsCaller((input) =>
 +    Effect.gen(function* () {
 +      const {
 +        projection: { thread },
@@ -208,7 +224,7 @@ index 8a0a981677..46eb72abe7 100644
 +      return yield* Orchestra.configure(thread, input);
 +    }),
 +  ),
-+  orchestra_brief: McpToolAccess.actsAsCaller((input) =>
++  orchestrator_brief: McpToolAccess.actsAsCaller((input) =>
 +    Effect.gen(function* () {
 +      const {
 +        projection: { thread },
@@ -216,7 +232,7 @@ index 8a0a981677..46eb72abe7 100644
 +      return yield* Orchestra.brief(thread, input);
 +    }),
 +  ),
-+  orchestra_board: McpToolAccess.actsAsCaller((input) =>
++  orchestrator_board: McpToolAccess.actsAsCaller((input) =>
 +    Effect.gen(function* () {
 +      const {
 +        projection: { thread },
@@ -224,7 +240,7 @@ index 8a0a981677..46eb72abe7 100644
 +      return yield* Orchestra.board(thread, input);
 +    }),
 +  ),
-+  orchestra_team: McpToolAccess.readsAsCaller((input) =>
++  orchestrator_team: McpToolAccess.readsAsCaller((input) =>
 +    Effect.gen(function* () {
 +      const {
 +        projection: { thread },
@@ -236,7 +252,7 @@ index 8a0a981677..46eb72abe7 100644
      Effect.gen(function* () {
        const scope = yield* McpInvocationContext.McpInvocationContext;
 diff --git a/apps/server/src/mcp/toolkits/orchestrator/tools.ts b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
-index dfe6cae6ab..0bb6b48f45 100644
+index dfe6cae6ab..a5217030ed 100644
 --- a/apps/server/src/mcp/toolkits/orchestrator/tools.ts
 +++ b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
 @@ -3,6 +3,10 @@ import {
@@ -250,63 +266,71 @@ index dfe6cae6ab..0bb6b48f45 100644
  import {
    OrchestratorMcpCapabilitiesInput,
    OrchestratorMcpCapabilitiesResult,
+@@ -86,6 +90,6 @@ const threadMetadataDependencies = [
+ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
+   description:
+-    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
++    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works. For coordinated parallel workers, suggest orchestration. Enable only on user request via `t3_thread_configure`. See `orchestrator_configure`.",
+   parameters: OrchestratorMcpCapabilitiesInput,
+   success: OrchestratorMcpCapabilitiesResult,
+   failure: OrchestratorMcpFailure,
 @@ -97,6 +101,64 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
    .annotate(Tool.Destructive, false)
    .annotate(Tool.Idempotent, true);
  
-+const OrchestraConfigureTool = Tool.make("orchestra_configure", {
++const OrchestraConfigureTool = Tool.make("orchestrator_configure", {
 +  description:
-+    "Read this Orchestra session's limits and free slots with `{}`. Set `maxConcurrent` and `models` before the first `delegate_task`. Change limits or add models only at the user's request.",
++    "Read this orchestration session's limits and free slots with `{}`. Set `maxConcurrent` and `models` before the first `delegate_task`. Change limits or add models only at the user's request.",
 +  parameters: Orchestra.ConfigureInput,
 +  success: Orchestra.ConfigureResult,
 +  failure: OrchestratorMcpFailure,
 +  failureMode: "return",
 +  dependencies: [...dependencies, SqlClient.SqlClient],
 +})
-+  .annotate(Tool.Title, "Configure Orchestra workers")
++  .annotate(Tool.Title, "Configure worker limits")
 +  .annotate(Tool.Readonly, false)
 +  .annotate(Tool.Destructive, true)
 +  .annotate(Tool.Idempotent, true)
 +  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 +
-+const OrchestraBriefTool = Tool.make("orchestra_brief", {
++const OrchestraBriefTool = Tool.make("orchestrator_brief", {
 +  description:
-+    "Keep this Orchestra session's goal, constraints, and decisions in Markdown. `{}` reads the brief. `content` replaces it; `append` adds text. Pass one, not both.",
++    "Keep this orchestration session's goal, constraints, and decisions in Markdown. `{}` reads the brief. `content` replaces it; `append` adds text. Pass one, not both.",
 +  parameters: Documents.BriefInput,
 +  success: Documents.BriefResult,
 +  failure: OrchestratorMcpFailure,
 +  failureMode: "return",
 +  dependencies: [...dependencies, SqlClient.SqlClient],
 +})
-+  .annotate(Tool.Title, "Update or read the Orchestra brief")
++  .annotate(Tool.Title, "Update or read the orchestration brief")
 +  .annotate(Tool.Readonly, false)
 +  .annotate(Tool.Destructive, true)
 +  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 +
-+const OrchestraBoardTool = Tool.make("orchestra_board", {
++const OrchestraBoardTool = Tool.make("orchestrator_board", {
 +  description:
-+    "Read this Orchestra session's board with `{}`. Send `tasks` to add or update by `id`. New tasks need a `title`. Check results before marking work completed. The board never starts workers.",
++    "Read this orchestration session's board with `{}`. Send `tasks` to add or update by `id`. New tasks need a `title`. Check results before marking work completed. The board never starts workers.",
 +  parameters: Documents.BoardInput,
 +  success: Documents.BoardResult,
 +  failure: OrchestratorMcpFailure,
 +  failureMode: "return",
 +  dependencies: [...dependencies, SqlClient.SqlClient],
 +})
-+  .annotate(Tool.Title, "Update or read the Orchestra board")
++  .annotate(Tool.Title, "Update or read the orchestration board")
 +  .annotate(Tool.Readonly, false)
 +  .annotate(Tool.Destructive, true)
 +  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 +
-+const OrchestraTeamTool = Tool.make("orchestra_team", {
++const OrchestraTeamTool = Tool.make("orchestrator_team", {
 +  description:
-+    "List this Orchestra session's workers and their latest task status. `summaryOnly` returns counts after filtering. Completion wakes you; do not poll. Use `task_status` for a delivered result.",
++    "List this orchestration session's workers and their latest task status. `summaryOnly` returns counts after filtering. Completion wakes you; do not poll. Use `task_status` for a delivered result.",
 +  parameters: Team.TeamInput,
 +  success: Team.TeamResult,
 +  failure: OrchestratorMcpFailure,
 +  failureMode: "return",
 +  dependencies: [...dependencies, SqlClient.SqlClient],
 +})
-+  .annotate(Tool.Title, "List Orchestra workers")
++  .annotate(Tool.Title, "List orchestration workers")
 +  .annotate(Tool.Readonly, true)
 +  .annotate(Tool.Destructive, false)
 +  .annotate(Tool.Idempotent, true)
@@ -361,7 +385,7 @@ index f8fb13aa1c..2c8d392b9c 100644
        const thread = result.projection.thread;
        const run = result.projection.runs.find((run) => run.userMessageId === messageId);
 diff --git a/apps/server/src/mcp/toolkits/project/tools.ts b/apps/server/src/mcp/toolkits/project/tools.ts
-index 90a588a172..0c290bcd84 100644
+index 90a588a172..3be5c13fde 100644
 --- a/apps/server/src/mcp/toolkits/project/tools.ts
 +++ b/apps/server/src/mcp/toolkits/project/tools.ts
 @@ -1,3 +1,5 @@
@@ -370,6 +394,15 @@ index 90a588a172..0c290bcd84 100644
  import { McpAttachmentInput } from "../attachment/input.ts";
  import {
    GitRefName,
+@@ -196,7 +198,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
+ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
+   ...shared,
+   description:
+-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
++    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`. Set `orchestrate: true` on user request for coordinated parallel workers. Configure limits via `orchestrator_configure`.",
+   parameters: Schema.Struct({
+     environmentId: OrchestratorMcpEnvironmentTarget,
+     projectId: Schema.optional(ProjectId),
 @@ -213,6 +215,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
      ),
      title: TrimmedNonEmptyString,
@@ -449,7 +482,7 @@ index 8d5217fe55..dd10ce0a12 100644
        }),
      ),
 diff --git a/apps/server/src/mcp/toolkits/thread/tools.ts b/apps/server/src/mcp/toolkits/thread/tools.ts
-index 3f01d1a984..2d28ff066b 100644
+index 3f01d1a984..f3dca6ffb3 100644
 --- a/apps/server/src/mcp/toolkits/thread/tools.ts
 +++ b/apps/server/src/mcp/toolkits/thread/tools.ts
 @@ -1,3 +1,5 @@
@@ -466,7 +499,13 @@ index 3f01d1a984..2d28ff066b 100644
    threadId: ThreadId,
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
-@@ -193,9 +196,14 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
+@@ -188,14 +191,19 @@ const threadConfiguration = Schema.Struct({
+ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
+   ...commandTool,
+   description:
+-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
++    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. Read or toggle `orchestrate` on top-level threads. Change only on user request. Disabling preserves configuration, brief, and board.",
+   parameters: Schema.Struct({
      environmentId: OrchestratorMcpEnvironmentTarget,
      threadId: Schema.optional(ThreadId),
      modelSelection: Schema.optional(OrchestratorMcpModelSelection),
@@ -783,7 +822,7 @@ index 0000000000..857bc1c788
 +);
 diff --git a/apps/server/src/orchestra/Sessions.ts b/apps/server/src/orchestra/Sessions.ts
 new file mode 100644
-index 0000000000..b4fd9da888
+index 0000000000..5a9da38e62
 --- /dev/null
 +++ b/apps/server/src/orchestra/Sessions.ts
 @@ -0,0 +1,325 @@
@@ -846,7 +885,7 @@ index 0000000000..b4fd9da888
 +export const flag = Schema.optional(
 +  Schema.Boolean.annotate({
 +    description:
-+      "Top-level threads only. Set only at the user's request. Configure workers separately with `orchestra_configure`.",
++      "Enable or disable multi-agent orchestration on top-level threads only, at the user's request. Configure worker models and concurrency limits via `orchestrator_configure` before delegation.",
 +  }),
 +);
 +
@@ -855,7 +894,7 @@ index 0000000000..b4fd9da888
 +const unavailable = () =>
 +  new OrchestratorMcpFailure({
 +    code: "orchestration_error",
-+    message: "Unable to access Orchestra session data.",
++    message: "Unable to access orchestration session data.",
 +  });
 +export const childError = () =>
 +  invalid(
@@ -996,13 +1035,13 @@ index 0000000000..b4fd9da888
 +      const row = yield* get(sql, thread.id);
 +      if (!row?.enabled)
 +        return yield* invalid(
-+          `Orchestration is not enabled for this thread. To enable it, call t3_thread_configure with orchestrate: true, then retry ${tool}.`,
++          `Orchestration is not enabled for this thread. Only at the user's request, call t3_thread_configure with orchestrate: true, then retry ${tool}.`,
 +        );
 +      return yield* run(sql, thread.id, yield* configFrom(row.config));
 +    }),
 +  );
 +export const configure = (thread: Owner, input: typeof ConfigureInput.Type) =>
-+  session(thread, "orchestra_configure", (sql, id, config) =>
++  session(thread, "orchestrator_configure", (sql, id, config) =>
 +    Effect.gen(function* () {
 +      const next = yield* update(config, input);
 +      const result = yield* capacity(sql, id, next);
@@ -1016,7 +1055,7 @@ index 0000000000..b4fd9da888
 +    }),
 +  );
 +export const team = (thread: Owner, input: typeof Team.TeamInput.Type) =>
-+  session(thread, "orchestra_team", (sql, id) =>
++  session(thread, "orchestrator_team", (sql, id) =>
 +    Team.team(sql, id, input).pipe(Effect.mapError(unavailable)),
 +  );
 +
@@ -1029,7 +1068,7 @@ index 0000000000..b4fd9da888
 +  const decode = Schema.decodeEffect(json);
 +  const encode = Schema.encodeEffect(json);
 +  return (thread: Owner, input: I) =>
-+    session(thread, `orchestra_${column}`, (sql, id) =>
++    session(thread, `orchestrator_${column}`, (sql, id) =>
 +      Effect.gen(function* () {
 +        const [row] = yield* sql<{
 +          value: string | null;
@@ -1074,7 +1113,7 @@ index 0000000000..b4fd9da888
 +      );
 +    if (parent)
 +      return yield* invalid(
-+        "Orchestra workers cannot delegate. Return this task to the main thread.",
++        "Orchestration workers cannot delegate. Return this task to the main thread.",
 +      );
 +    return;
 +  }
@@ -1082,7 +1121,7 @@ index 0000000000..b4fd9da888
 +  const config = yield* configFrom(row.config);
 +  if (config.maxConcurrent === null || !config.models.length)
 +    return yield* invalid(
-+      "Configure maxConcurrent and worker models with orchestra_configure before delegating.",
++      "Configure maxConcurrent and worker models with orchestrator_configure before delegating.",
 +    );
 +  const status = yield* capacity(sql, id, config);
 +  const requested = key({
@@ -1092,7 +1131,7 @@ index 0000000000..b4fd9da888
 +  const model = status.models.find((m) => key(m) === requested);
 +  if (!model)
 +    return yield* invalid(
-+      "This provider, model or thinking level is not configured for this session. Check orchestra_configure before delegating.",
++      "This provider, model or thinking level is not configured for this session. Check orchestrator_configure before delegating.",
 +    );
 +  if (!status.remaining)
 +    return yield* invalid(
@@ -1396,18 +1435,30 @@ index e66518b569..5adff83f7c 100644
    );
  
    const followUp: RemoteDelegation["Service"]["followUp"] = Effect.fn("RemoteDelegation.followUp")(
+diff --git a/packages/contracts/src/orchestratorMcp.ts b/packages/contracts/src/orchestratorMcp.ts
+index 7834e58143..46f9154503 100644
+--- a/packages/contracts/src/orchestratorMcp.ts
++++ b/packages/contracts/src/orchestratorMcp.ts
+@@ -1009,6 +1009,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+   providers: Schema.Array(OrchestratorMcpProviderCapability),
+   features: Schema.Struct({
+     appOwnedSubagents: Schema.Boolean,
++    orchestration: Schema.optional(Schema.Boolean),
+     asyncPolling: Schema.Boolean,
+     cancellation: Schema.Boolean,
+     batchThreadCreation: Schema.Boolean,
 diff --git a/packages/shared/src/t3McpToolPresentation.ts b/packages/shared/src/t3McpToolPresentation.ts
-index e6f114e5d8..27d6dbe1cb 100644
+index e6f114e5d8..6ed0f874a1 100644
 --- a/packages/shared/src/t3McpToolPresentation.ts
 +++ b/packages/shared/src/t3McpToolPresentation.ts
 @@ -230,6 +230,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
      ["Get", "Getting", "Got", "orchestration capabilities"],
      "capabilities",
    ),
-+  orchestra_configure: tool(["Use", "Using", "Used", "Orchestra configure"], "thread-configure"),
-+  orchestra_brief: tool(["Use", "Using", "Used", "Orchestra brief"], "thread-configure"),
-+  orchestra_board: tool(["Use", "Using", "Used", "Orchestra board"], "thread-configure"),
-+  orchestra_team: tool(["Use", "Using", "Used", "Orchestra team"], "thread-configure"),
++  orchestrator_configure: tool(["Use", "Using", "Used", "Worker limits"], "thread-configure"),
++  orchestrator_brief: tool(["Use", "Using", "Used", "Orchestration brief"], "thread-configure"),
++  orchestrator_board: tool(["Use", "Using", "Used", "Orchestration board"], "thread-configure"),
++  orchestrator_team: tool(["Use", "Using", "Used", "Orchestration team"], "thread-configure"),
    delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
    task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
    task_cancel: tool(

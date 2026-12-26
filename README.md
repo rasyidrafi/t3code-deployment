@@ -34,7 +34,7 @@ if you do not already have that file. For OpenAI dictation, set the optional Bas
 in Voice settings. Set `T3_OPENAI_TRANSCRIPTION_MODEL` in the server process environment
 to override the example environment’s `codex/codex-transcribe`, e.g. `T3_OPENAI_TRANSCRIPTION_MODEL=whisper-1 pnpm start`.
 
-For a Linux glibc release, run `APP_VERSION=0.1.18-c.1 pnpm run build` in a clean checkout using the public example
+For a Linux glibc release, run `APP_VERSION=0.1.18-c.2 pnpm run build` in a clean checkout using the public example
 environment, then run `node scripts/archive.mjs`. The archive task requires the
 submodule pin to match the exact official stable tag, never a nightly or branch tip.
 Publish the resulting
@@ -42,7 +42,10 @@ Publish the resulting
 `v<upstream version>-c.<revision>`. The archive includes the patched PWA
 and platform runtime dependencies. Run with Node 26: `node bin.mjs serve`.
 
-## Orchestra (per-thread MCP extension)
+## Per-thread orchestration (MCP)
+
+`orchestrator_capabilities` reports support via `features.orchestration`, not whether the current
+thread has enabled it. The four session tools now use `orchestrator_` instead of `orchestra_`.
 
 `pnpm run setup` applies `patches/orchestra-server.patch` to the pinned T3 source. Run
 `pnpm test:orchestra` before rebuilding. No environment flag, server-wide limit, scheduler,
@@ -51,7 +54,7 @@ UI change, or separate worker launcher is required. Installing the patch does no
 1. On request, pass `orchestrate: true` to `t3_thread_launch` (new top-level thread) or
    `t3_thread_configure` (existing top-level thread). Read the flag with `t3_thread_configure`.
    `orchestrate: false` disables the mode without deleting settings, the brief, or the board.
-2. In that thread, call `orchestra_configure` with the user's agreed limits. Example, not defaults:
+2. In that thread, call `orchestrator_configure` with the user's agreed limits. Example, not defaults:
 
    ```json
    {
@@ -73,11 +76,11 @@ UI change, or separate worker launcher is required. Installing the patch does no
 
 The following tools use the calling thread only. All accept `{}` to read:
 
-- `orchestra_brief`: replace Markdown using `content` or add text with `append`, not both.
-- `orchestra_board`: send `tasks` to add or update entries by `id`. A new item needs `title`.
+- `orchestrator_brief`: replace Markdown using `content` or add text with `append`, not both.
+- `orchestrator_board`: send `tasks` to add or update entries by `id`. A new item needs `title`.
   `workerTaskIds` links native task IDs; `dependsOn` records board IDs without scheduling work.
   The main agent verifies results and changes status; a worker's completion never closes an item.
-- `orchestra_team`: read the latest task per delegated worker from T3, with optional `activeOnly`,
+- `orchestrator_team`: read the latest task per delegated worker from T3, with optional `activeOnly`,
   `status` (array), `model`, or `summaryOnly`. Duration and token usage depend on native data.
   Use T3 completion notifications, not polling.
 
