@@ -45,6 +45,37 @@ Publish the resulting
 `v<upstream version>-c.<revision>`. The archive includes the patched PWA
 and platform runtime dependencies. Run with Node 26: `node bin.mjs serve`.
 
+## Android app sessions (experimental, disabled by default)
+
+For trusted development APKs only. On a Linux x86-64 server with `/usr/bin/docker`
+and a local Docker Engine, install apksim 0.109.0 as the server operator:
+
+```sh
+docker --host unix:///var/run/docker.sock pull --platform linux/amd64 ghcr.io/aglose/apksim@sha256:5c8530d0a7ff89862f18704d1103d07747f681249f73b13812892bffed63f58f
+```
+
+Set `T3_ENABLE_APKSIM=1` in the server environment and restart. For rootless
+Docker set `T3_APKSIM_DOCKER_SOCKET` to the absolute local socket path and use
+that same socket for the pull. Remote Docker contexts are not supported. Docker
+access is powerful: do not expose the socket to clients or run untrusted builds.
+
+Turn on **Use devices**, then choose **Devices → Add source → Android app
+(apksim)**. Enter the APK path relative to the thread workspace. Build separately
+(e.g. `./gradlew :app:assembleDebug`), then open the preset under **Android apps**.
+Use a standalone APK with x86-64 native libraries or no native code. The app is
+offline; Play Services, ARM-only libraries and full OS emulation are not provided.
+**Run latest APK** starts fresh. Closing stops the app and discards its data.
+Agent control additionally requires **Agents can use devices**.
+
+Run `node --run test:device` for focused checks. The real runner test requires
+`T3_APKSIM_TEST_APK` pointing to the absolute path of the v0.109.0 test APK on
+a disposable host with the pinned image. Setup never downloads either asset.
+Do not deploy until the live fixture and media authorization checks pass.
+
+To roll back, stop sessions, remove sources, unset the opt-in and restart.
+Verify no owned containers remain, then remove `apksim-device` from setup and
+rebuild from a clean pinned checkout without its patch. Never prune shared Docker resources.
+
 ## Project Notes
 
 Open **Notes** in the right panel to create, search, edit and preview Markdown notes.
