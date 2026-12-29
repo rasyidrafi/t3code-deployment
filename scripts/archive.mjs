@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { fingerprint, marker, outputDigest, validateClient, retainAssets } from './build-state.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { selectCliRuntimeExternalDependencies } from '../t3code/scripts/lib/cli-external-packages.ts';
@@ -6,6 +7,10 @@ import { selectCliRuntimeExternalDependencies } from '../t3code/scripts/lib/cli-
 if (process.platform !== 'linux' || !process.report.getReport().header.glibcVersionRuntime)
   throw new Error('Build on Linux with glibc');
 const server = 't3code/apps/server';
+const built = fs.existsSync(marker) && JSON.parse(fs.readFileSync(marker, 'utf8'));
+if (!built || built.source !== fingerprint() || built.output !== outputDigest())
+  throw new Error('Missing, stale or incomplete community build. Run APP_VERSION=X.Y.Z-c.N pnpm run build.');
+validateClient(server + '/dist');
 const dependencies = JSON.parse(fs.readFileSync(server + '/package.json')).dependencies;
 const version = execFileSync(process.execPath, [server + '/dist/bin.mjs', '--version'], { encoding: 'utf8' }).trim();
 const match = /^t3 v(\d+\.\d+\.\d+)-c\.[1-9]\d*$/.exec(version);
@@ -18,28 +23,22 @@ const pin = execFileSync('git', ['rev-parse', ':t3code'], { encoding: 'utf8' }).
 const checkout = execFileSync('git', ['-C', 't3code', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 if (checkout !== pin || pin !== upstream)
   throw new Error(`Community build ${version} must use the official stable tag v${match[1]}.`);
+const monitorDir = path.resolve('t3code/native/resource-monitor');
+execFileSync('cargo', ['build','--locked','--release','--target-dir',path.join(monitorDir,'target')], {cwd:monitorDir,stdio:'inherit'});
 const stage = fs.mkdtempSync(path.resolve('.archive-'));
 const asset = path.resolve('t3-linux-' + process.arch + '.tar.gz');
 try {
-  fs.cpSync(server + '/dist', stage, { recursive: true, filter: file => !file.endsWith('.map') });
+  fs.cpSync(server + '/dist', stage, { recursive: true, filter: file => file !== marker && !file.endsWith('.map') });
+  const monitor = path.join(stage,'resource-monitor','t3-resource-monitor');
+  fs.mkdirSync(path.dirname(monitor), {recursive:true});
+  fs.copyFileSync(path.join(monitorDir,'target/release/t3-resource-monitor'),monitor);
+  fs.accessSync(monitor, fs.constants.X_OK);
+  validateClient(stage);
   // A tab opened before the upgrade may still request lazy chunks by their old hash.
   // Keep one generation only; never replace the new entry point or current assets.
   const previousClient = process.env.T3_PREVIOUS_CLIENT;
   if (previousClient) {
-    const assets = path.join(previousClient, 'assets');
-    const previousManifest = path.join(previousClient, 'compat-assets.json');
-    const inherited = new Set(fs.existsSync(previousManifest)
-      ? JSON.parse(fs.readFileSync(previousManifest, 'utf8')) : []);
-    const retained = [];
-    for (const entry of fs.readdirSync(assets, { withFileTypes: true })) {
-      const name = entry.name;
-      if (!entry.isFile() || inherited.has(name) || !/-[\w-]{8}\.(js|css)$/.test(name)) continue;
-      const target = path.join(stage, 'client', 'assets', name);
-      if (fs.existsSync(target)) continue;
-      fs.copyFileSync(path.join(assets, name), target, fs.constants.COPYFILE_EXCL);
-      retained.push(name);
-    }
-    fs.writeFileSync(path.join(stage, 'client', 'compat-assets.json'), JSON.stringify(retained));
+    const retained = retainAssets(previousClient, path.join(stage,'client'));
     console.log(`Retained ${retained.length} previous client assets`);
   }
   fs.copyFileSync('t3code/LICENSE', stage + '/LICENSE');

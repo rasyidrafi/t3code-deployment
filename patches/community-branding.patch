@@ -1,22 +1,227 @@
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 1a4a0e5f78..7f7e56ab00 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -9,4 +9,4 @@
+     <meta name="theme-color" content="#000000" />
+-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
++    <link rel="icon" href="/community/favicon.ico" sizes="48x48" />
++    <link rel="apple-touch-icon" href="/community/apple-touch-icon.png" />
+     <link rel="manifest" href="/manifest.webmanifest" />
+@@ -737,3 +737,3 @@
+     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <title>T3 Code</title>
++    <title>Community Code (Unofficial)</title>
+   </head>
+@@ -742,4 +742,5 @@
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="Community Code splash screen">
++          <img id="boot-shell-logo" src="/community/apple-touch-icon.png" alt="Community Code (Unofficial)" />
++          <small>Unofficial fork · Not affiliated with T3 Tools, Inc.</small>
+           <div id="boot-shell-progress" hidden>
+@@ -755,3 +756,3 @@
+             <p id="boot-shell-progress-hint" hidden>
+-              This step can take a while with a lot of chat history. T3 Code opens when it's done.
++              This step can take a while with a lot of chat history. Community Code opens when it's done.
+             </p>
 diff --git a/apps/web/src/branding.logic.ts b/apps/web/src/branding.logic.ts
+index 3071a6c095..20fc64f21b 100644
 --- a/apps/web/src/branding.logic.ts
 +++ b/apps/web/src/branding.logic.ts
-@@ -4,6 +4,9 @@ export function formatAppDisplayName(input: {
-   readonly baseName: string;
-   readonly stageLabel: string;
+@@ -6,2 +6,6 @@ export function formatAppDisplayName(input: {
  }): string {
 +  if (input.stageLabel === "Community") {
-+    return "T3Code (Community)";
++    // oxlint-disable-next-line t3code/no-untranslated-copy -- product and distribution name
++    return "Community Code (Unofficial)";
 +  }
    if (input.stageLabel.trim().toLowerCase() === "latest") {
-     return input.baseName;
-   }
-@@ -24,6 +27,7 @@ export function resolveWebAppStageLabel(input: {
- }): string {
+@@ -25,4 +29,5 @@ export function resolveWebAppStageLabel(input: {
    return (
 +    resolveHostedAppChannelLabel(input.hostedAppChannel) ??
      // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
 -    resolveHostedAppChannelLabel(input.hostedAppChannel) ?? (input.development ? "Dev" : "Beta")
 +    (input.development ? "Dev" : "Community")
    );
- }
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index 2857c743ab..f09af4cfd3 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -21,3 +21,3 @@ export const HOSTED_APP_CHANNEL =
+ export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
+-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
++export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "Community Code";
+ export const APP_STAGE_LABEL =
+diff --git a/apps/web/public/community/apple-touch-icon.png b/apps/web/public/community/apple-touch-icon.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e6d60a14cda5ef464e530ee9fe187174433aef9
+GIT binary patch
+literal 697
+zcmeAS@N?(olHy`uVBq!ia0vp^TR@nD2}o{QKQWbofvLgM#WAGf*4w)WeVGjf+Ae0c
+zY@WTqG-{C$mj~k)#_}V&8?67InY_>X;w#SM=Web0{7LI?R3%H3a{&k6K}8Fe_6Gto
+zK#m70mxGTJSr()eNikF>OfQi8(SL8P-Mp7G?f-uK_tmFh%d|rMJ_~tQHu(aZf3K1c
+zII_trT11_^@p$ox2g;)E(UQ_NB9b*v9=<RrjJ4aTYxLtr>*HViJnWLYLE<S7I;I((
+zcb|CBy<8?a#phFC%7=^M?$;(ATXnSmQ+{**G7GlT5(YbfDz_Zo=;F4eU#Yp@%|h%H
+z$5)U_rsG#sdsj}r4HT@9nQW$U*wJkdNX6}f2@_uf?SITBld|NuhH&`g+unr}3=g|Y
+z2Jq-zf2fe$15%}3Fv0K)&}w#>0*SB_A6lpMY|vj)Gvm~!M8Pwkc0Mh(-!t){dNp&`
+z^x6|2W+_O1T+jLGA#1W-j_-rR%hV=E-&V|BqPAF=uen=U;>Qey#}?l@d&(^Om><hX
+z96w%oMMeH|ip=ro**pA>Jxus>(xOk>G-l<-Q|+fKe$3E$yn|svkA%$es|yQyzC65?
+zXt(WzMEBz)dFE**lL}aV&d^$H+BfB3>Z+c17QcQ==qNL|r^|0nO?mL*W%3@NzPmL!
+z6DGDS?(bJMDtq`tSiV_(-A#+U?;E|`<oc@Fr-vFT6(Ys>;b3sIBZ)W@OcDnlY9gx#
+er<lJlq(8XieP-Qqb2%_cGI+ZBxvX<aXaWGn!z$DO
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/community/favicon-16x16.png b/apps/web/public/community/favicon-16x16.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..760e1a6e520ae1a7da25f831b50e05f138d5777c
+GIT binary patch
+literal 116
+zcmeAS@N?(olHy`uVBq!ia0vp^0wB!61SBU+%rFB|)}AhoAr-fh1Ez0P<TT`|<K60?
+z#~|2Jn|8Ne;m~r%NK-vqo{Es<tIdlTr|(|5ywOB`;+xE(rqYgOstkNrH}AdHy5<qk
+O7zR&QKbLh*2~7aTpd_>a
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/community/favicon-32x32.png b/apps/web/public/community/favicon-32x32.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..b316a30b0d25394c6c97e252f4d90ba1d1c58da2
+GIT binary patch
+literal 160
+zcmeAS@N?(olHy`uVBq!ia0vp^3LwnE1SJ1Ryj={W(mh=qLn>}12Tb3(P%}wlYr>VL
+zKyHr6fZtEpWE8vSM}C*@JF%T%`b(9Y2OZ|UJaYS>!?u?$w+=dVzC3cH@jTO`$y}Ub
+z6B4cJtY73Yo^9@so9Od7#jC%^t$$IIT<hJ8R^zOLD_BFE7`jsqxUW3$`T@{N22WQ%
+Jmvv4FO#rQnKX?ED
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/community/favicon.ico b/apps/web/public/community/favicon.ico
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a9e945443768bea6642078d81af06aeb763dbf4
+GIT binary patch
+literal 232
+zcmZQzU<5(~0|p=|!ElLzfk6z2I|KaOdAX#xfJ|Ob50@Yy4OGEkz`+D0ZzSYh08%qO
+zT^vIyZoR#}o43J0pgB?B>8#M2V_rUo7<dlIU2t2(vGa+Fa^1<)F8@=HWzJqs5@lp!
+z;Sf-8sApdLJn-4hg!}7^b}m@8?EaF6v-~C}%?i6vJ=w^_R!ueYklNGCB(<ekOlqmw
+zQNB_|Cz+R-T_`wPec9ciEc#i+inr_bK0f@y!b+xnb@JZ=os2%wYa5?@)@KHr-mq#X
+ZBjasn{fxgmn1POD@O1TaS?83{1OPo$Q*;0T
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/community/icon-192x192.png b/apps/web/public/community/icon-192x192.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bb8a5ea2d86794a298b2a32728eb1a8d8818c9b
+GIT binary patch
+literal 750
+zcmeAS@N?(olHy`uVBq!ia0vp^2SAvE2}s`E_d9@rfoZF!i(^Q|t+#g*b7cZ~S_6eo
+zzE>2?S{S0jD!}mYV$lnaskQGX+A*xYIx#8#+1c689|!+>ek@#}fn@@Nkb{r|lLrH*
+z0;d9_3Qzzn#N+`M0t$eHaH(PN1Zu-jqse*U`uXp_@6|Ni-~Vq9|ANB}_v+aiUL>yI
+zzaVG(wC&i7%`6uJot^oeT^p{wT4`$X#UO<7Maw)V=j6AyGC3B+*@m{Y$+b;ll$ENr
+zYG1gpeW8y7W0e#SuPx6~My|_~b2DBfax7r33KIVfloN2^t@^~%d-1qIiCn<cc?KYJ
+z+ZnIE>NEtJdxcx$afyM$moHLMRT5TgCtgf80U0xw(Zzor$YAD%7oMgj*Yvz^mN|T3
+zkp?Qd#eL$1usujoE{ltQCrD9j!;6(hK*K~>J0?YU+d44(6n69HQE212$aC>=yGxbd
+z{|P51)TbJ_^dGlm*!9nX-C0f}xkHZss&uW)>%uk5e?{;+^NAU`oM&?2QGHpt=ibp<
+zr9uMEl2vl+cPw5mHDP*A7<1Bz>^jL+*FNuf)i966q5pJP%(f&=?a1BVn5tqdo*%Mo
+zTlK|8@2=^uC5%-uzu(@<Z}a-{hILAcM#T9n2g$ZgUvt<??gs3c$K2qj|LtQ{9)nfZ
+z3di%34$pa}zIe&><vx#TkKK2MSi_K|&m|W8ZM*g54)d0q0So6%ZYYy_b){JJ!l9*W
+zg3l*9tme7;YA0_-=fX5whP|dC*1uYSF%L`#Sfd%5To^v-a$rk1;Izar31R@2#FZIc
+Z&-g(0*ju$3eJ>e+z|+;wWt~$(69B$K7`y-g
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/community/icon-512x512.png b/apps/web/public/community/icon-512x512.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e85062e6f2ce647b1ddae8efb12214b2e57a834
+GIT binary patch
+literal 2599
+zcmbtWU2KbC6h7bApOmFphZv3M=P#M7l5`>@`jsu!3yeujgw};<LU19O#iAc3enRSs
+zES9M3Mr5Pn!i{KMa3f?3*$}LWE7?y()Rs;=&w0Og?P_JZUF_+*^S<Xi&vVZEu9q9O
+zd#!WrbBW06+gi7aNXAE*EDWdZTe^wnjQHw2yH9->{^+^Z*07-7b2a+H*cWY^XH>`$
+zIJ@e0qi=QO&FIQkx7u&Cn3Ujm3mJ(dQi*I-*2mc%k2jWEIY&5$Wood|4ynwexnnu}
+zKO++thBtVByt>#jG<vDE!bnmy(`z1EXraD=)De=k<l~H8qd>YlW>%;vH26S5$WKd5
+z%O+R)Ml78M8+C<R)3qeUQ_cN;v232Qj8Tx2hV^t4BccYK>>qfEz7G!U4_Q@;W<DkR
+zdFh{c>*7>LG}K-{UPU5kj|d8ed`J$YYgIIG@Hh}fOQMrx92S})lCF&r)U7ryv@c}s
+z`3t@elSMN_zeC^FDcKbo`|1$7-NL3`GIAPli)OG*rLGtyYApFx(yJ51Mh+qy*uxFj
+zGCi{SCY4<5OP}8$aMMOXV8=vIqar#@A(v`^cVRPPO(6^wPISdkwgADgQ<4?#vCvQw
+z{csi5z|cR0A;*^sYe3q=f-0fDDJ0B04^6Mn#CKi?@!rYPY;ZKgeA)gWY%Gn{@W!C~
+zSb&h>hTm+H8#6EsdRSveS|cI7N7Sy=w~Ek{F_YD%9YY?}UtnPBuE-)LACaC5`qmnA
+z{Cy>wToe^DjmrGuy{Yr&pt=?V0n@KYCw>|*U-?WN&DsL>B;i*Nx+o`BMa^1rbl$tg
+zcY)33dy-6YqVgG%#8cyYY@owE$An{gKvhdt^T`uGS5Q%i&_h2uY~a}_iEtBD6+Vm`
+z>?C{OkiMS>qney;9#IGmaFC~>f{Q-RKusWBMP5&0$V-B{P6o~V_GXeAW>MrRMo<QS
+zm>JBb%%PZhp$~&q8p%cA0}l2q7ob-ciKG@f@N2m)3Hq=#%vQm-cw-MaI+(rIsW1W3
+z&vURFxA72<kcq5(Po=DLSp~?#gz&l@)bCueul&fsBKC1gQ9MmZ;bxDuM-C2g_GyqW
+zy_+TR6lXC;`Z|wDBQ8BgSTrh+m?02=P|+*hP}axoL1HNGNGo__`y4_VOyY~iQ7EgT
+z614d56~gHPS~+@*{8sppq?k^@`srRgq(N5CUZ5L76iTY}>qma2eAZ*np#VE;*2PmR
+z$f7=!UZ1g%EAnni6k_>gd*R+7_6l`ZP#lxga8%U9{hIMVz!`6xKItrvBk8QaER^*n
+kDOc4-;hB5&PYV)<m)==2NZW>QrU^g3`t5c1HwVuB2KVN<ZvX%Q
+
+literal 0
+HcmV?d00001
+
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -2,4 +2,4 @@
+   "id": "/",
+-  "name": "T3 Code",
+-  "short_name": "T3 Code",
++  "name": "Community Code (Unofficial)",
++  "short_name": "Community Code",
+   "start_url": "/",
+@@ -12,3 +12,3 @@
+     {
+-      "src": "/favicon-32x32.png",
++      "src": "/community/favicon-32x32.png",
+       "sizes": "32x32",
+@@ -17,3 +17,3 @@
+     {
+-      "src": "/apple-touch-icon.png",
++      "src": "/community/apple-touch-icon.png",
+       "sizes": "180x180",
+@@ -22,3 +22,3 @@
+     {
+-      "src": "/icon-192x192.png",
++      "src": "/community/icon-192x192.png",
+       "sizes": "192x192",
+@@ -28,3 +28,3 @@
+     {
+-      "src": "/icon-512x512.png",
++      "src": "/community/icon-512x512.png",
+       "sizes": "512x512",
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -28,3 +28,2 @@
+ import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+-import { T3Wordmark } from "../T3Wordmark";
+ import {
+@@ -188,3 +187,3 @@
+     <Link
+-      aria-label={gt`T3 Code home`}
++      aria-label={gt`Community Code home (unofficial)`}
+       className={cn(
+@@ -209,3 +208,3 @@
+     <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
++      <img src="/community/favicon-32x32.png" className="size-4 shrink-0 self-center" alt="" />
+       <span
+@@ -217,3 +216,3 @@
+         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+-        {"Code"}
++        {"Community Code"}
+       </span>
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -397,3 +397,3 @@
+       });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
++      const title = formatAppDisplayName({ baseName: "Community Code", stageLabel });
+       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);

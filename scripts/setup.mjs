@@ -6,7 +6,7 @@ const sub = (...args) => git("-C", "t3code", ...args);
 const pin = git("rev-parse", ":t3code");
 const paths = [
   "apps/web", "apps/server", "packages", "patches", "scripts/lib",
-  "assets/prod", "native/libghostty-vt", "third-party-licenses",
+  "assets/prod", "native/libghostty-vt", "native/resource-monitor", "third-party-licenses",
   "infra/task-cache/src", "oxlint-plugin-t3code",
 ];
 
@@ -30,13 +30,25 @@ if (!existsSync("t3code/.git")) {
   }
 }
 
+const missing = [];
 for (const name of [
   "openai-transcription", "web-cli-build", "pwa-window-controls", "community-branding",
-  "orchestra-server", "project-notes-server", "project-notes-web", "project-notes-chat",
+  "keybinding-sequences",
+  "project-notes-server", "project-notes-web", "project-notes-chat",
 ]) {
   const file = `../patches/${name}.patch`;
   const applied = spawnSync("git", ["apply", "--reverse", "--check", file], { cwd: "t3code" });
-  if (applied.status !== 0) sub("apply", file);
+  if (applied.status !== 0) missing.push(file);
+}
+
+if (existsSync("t3code/apps/server/src/orchestra/Sessions.ts")) {
+  throw new Error("Legacy patches detected. Follow README → Upgrading an existing checkout.");
+}
+// Patches can share context; apply them in order, never forcing a local change.
+for (const file of missing) {
+  if (spawnSync("git", ["apply", "--check", file], { cwd: "t3code" }).status !== 0)
+    throw new Error(`Cannot apply ${file}. Follow README → Upgrading an existing checkout.`);
+  sub("apply",file);
 }
 
 // Include workspace dependencies of the two apps, plus build and check tooling only.

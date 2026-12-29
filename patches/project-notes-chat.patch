@@ -1,21 +1,49 @@
 diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
-index 82fb81fc8b..f7c7b78a17 100644
+index 82fb81fc8b..7d06831dfc 100644
 --- a/apps/web/src/components/ChatView.browser.test.tsx
 +++ b/apps/web/src/components/ChatView.browser.test.tsx
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
 +import "~/index.css";
++import { attachProjectNote } from "../lib/attachProjectNote";
  import {
    scopeProjectRef,
    scopeThreadRef,
-@@ -1263,6 +1264,39 @@ it("opening the right panel keeps the chat on screen", async () => {
+@@ -52,6 +54,7 @@ import { environmentThreadDetails } from "~/state/threads";
+ import {
+   composerFileNeedsReattach,
+   DraftId,
++  queuedRunEditDraftId,
+   readComposerDraftPrompt,
+   useComposerDraftStore,
+ } from "~/composerDraftStore";
+@@ -1263,6 +1266,66 @@ it("opening the right panel keeps the chat on screen", async () => {
    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
  });
  
++it("keeps project notes on the queued edit and accepts different same-size snapshots", async () => {
++  const thread = threadWithHistory("thread-notes-queue", 1);
++  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  using _environment = installFakeEnvironment([thread]);
++  const target = queuedRunEditDraftId(ref, "run-1");
++  const store = useComposerDraftStore.getState();
++  store.setPrompt(target, "Queued edit");
++  try {
++    for (const content of ["abc", "xyz"]) attachProjectNote({ target, content, title: "Tasks" });
++    const files = useComposerDraftStore.getState().getComposerDraft(target)?.files ?? [];
++    expect(await Promise.all(files.map((file) => file.file?.text()))).toEqual(["abc", "xyz"]);
++    expect(readComposerDraftPrompt(target)).toContain("Queued edit");
++    expect(useComposerDraftStore.getState().getComposerDraft(ref)?.files ?? []).toEqual([]);
++  } finally {
++    store.clearDraftThread(target);
++  }
++});
++
 +it("keeps project notes out of the composer until explicitly attached", async () => {
 +  const thread = threadWithHistory("thread-notes", 1);
 +  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
 +  using _environment = installFakeEnvironment([thread]);
 +  const content = "Answer 0 for thread-notes.";
++  using _uploads = acceptAttachmentUploads();
 +  await page.viewport(1400, 900);
 +  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
 +  const composer = page.getByTestId("composer-editor");
@@ -29,11 +57,19 @@ index 82fb81fc8b..f7c7b78a17 100644
 +  await expect.element(page.getByText("Saved to Notes")).toBeVisible();
 +  await page.getByRole("button", { name: /Answer 0 for thread-notes/ }).click();
 +  expect(readComposerDraftPrompt(ref)).toBe("Please check:");
++  const title = page.getByRole("textbox", { name: "Note title" });
++  await title.fill("Keyboard shortcuts");
++  await userEvent.keyboard("{Enter}");
++  await expect.element(page.getByRole("textbox", { name: "Note Markdown" })).toHaveFocus();
 +  await page.getByRole("button", { name: "Attach to chat" }).click();
-+  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toContain(content));
-+  await vi.waitFor(() => expect(composer.element().textContent).toContain(content));
-+  expect(readComposerDraftPrompt(ref)).toContain("Please check:\n\n" + content);
++  const attachment = useComposerDraftStore.getState().getComposerDraft(ref)?.files[0];
++  expect(attachment?.name).toBe("Keyboard shortcuts.md");
 +  const editor = page.getByRole("textbox", { name: "Note Markdown" });
++  expect(await attachment?.file?.text()).toBe((editor.element() as HTMLTextAreaElement).value);
++  await vi.waitFor(() => expect(composer.element().textContent).toContain(attachment!.name));
++  expect(readComposerDraftPrompt(ref)).toContain("Please check:");
++  expect(readComposerDraftPrompt(ref)).not.toContain(content);
++  expect(composer.element().textContent).not.toContain(content);
 +  const savedHeight = editor.element().getBoundingClientRect().height;
 +  await editor.fill(`${content} Edited`);
 +  await expect.element(page.getByRole("button", { name: "Save now" })).toBeVisible();
@@ -49,10 +85,10 @@ index 82fb81fc8b..f7c7b78a17 100644
    using _environment = installFakeEnvironment([deleted]);
 diff --git a/apps/web/src/components/chat/MessageSaveToNotesButton.tsx b/apps/web/src/components/chat/MessageSaveToNotesButton.tsx
 new file mode 100644
-index 0000000000..63008dfd04
+index 0000000000..9ae1f20280
 --- /dev/null
 +++ b/apps/web/src/components/chat/MessageSaveToNotesButton.tsx
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,83 @@
 +import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 +import { useGT } from "gt-react";
 +import { NotebookPenIcon } from "lucide-react";
@@ -69,9 +105,11 @@ index 0000000000..63008dfd04
 +export function MessageSaveToNotesButton({
 +  threadRef,
 +  text,
++  onSelectionSave,
 +}: {
 +  threadRef: ScopedThreadRef | null;
 +  text: string;
++  onSelectionSave?: () => void;
 +}) {
 +  const gt = useGT();
 +  const savingRef = useRef(false);
@@ -96,6 +134,7 @@ index 0000000000..63008dfd04
 +        content: text,
 +        revision: 0,
 +      });
++      onSelectionSave?.();
 +      refreshProjectNotes(threadRef.environmentId, thread.projectId);
 +      toastManager.add({ type: "success", title: gt`Saved to Notes` });
 +    } catch {
@@ -105,6 +144,15 @@ index 0000000000..63008dfd04
 +      setSaving(false);
 +    }
 +  };
++
++  if (onSelectionSave) {
++    return (
++      <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void save()}>
++        <NotebookPenIcon aria-hidden="true" />
++        {label}
++      </Button>
++    );
++  }
 +
 +  return (
 +    <SharedTooltipTrigger
@@ -146,31 +194,52 @@ index 87205d86e5..7fb04ddd1c 100644
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
        ) : null}
-diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-index fe5c814e8d..460ad109da 100644
---- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-+++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-@@ -72,6 +72,7 @@ import {
- } from "./SnapShotAttachmentDetails";
- import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
- import { MessageCopyButton } from "./MessageCopyButton";
+diff --git a/apps/web/src/components/chat/AssistantSelectionMenu.tsx b/apps/web/src/components/chat/AssistantSelectionMenu.tsx
+index 961824f6b1..0650187e5a 100644
+--- a/apps/web/src/components/chat/AssistantSelectionMenu.tsx
++++ b/apps/web/src/components/chat/AssistantSelectionMenu.tsx
+@@ -15,5 +15,6 @@ export function AssistantSelectionMenu({
+   onAskInSideChat,
++  children,
+   onRead,
+   dismiss,
+-}: Pick<ComponentPropsWithRef<"div">, "ref" | "className" | "onBlur" | "onKeyUp"> & {
++}: Pick<ComponentPropsWithRef<"div">, "ref" | "className" | "onBlur" | "onKeyUp" | "children"> & {
+   citeButtonRef?: Ref<HTMLButtonElement>;
+@@ -74,2 +75,3 @@ export function AssistantSelectionMenu({
+       ) : null}
++      {children}
+       {onRead ? (
+diff --git a/apps/web/src/components/chat/AssistantSelectionToolbar.tsx b/apps/web/src/components/chat/AssistantSelectionToolbar.tsx
+index 9e899e48af..1aad85cdfc 100644
+--- a/apps/web/src/components/chat/AssistantSelectionToolbar.tsx
++++ b/apps/web/src/components/chat/AssistantSelectionToolbar.tsx
+@@ -34,2 +34,3 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
+ import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 +import { MessageSaveToNotesButton } from "./MessageSaveToNotesButton";
- import { promptLinkFor } from "../promptLinks/copyPromptLink";
- import { PierreEntryIcon } from "./PierreEntryIcon";
- import { formatBytes } from "../../lib/formatBytes";
-@@ -557,6 +558,7 @@ function AutomationMessageRow({
-                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
-               )}
-               <MessageCopyButton text={text} variant="ghost" />
-+              <MessageSaveToNotesButton threadRef={ctx.threadRef} text={text} />
-               {promptLink !== null && (
-                 <MessageCopyButton
-                   text={promptLink}
-@@ -1120,6 +1122,7 @@ function UserTimelineRow({
-             variant="ghost"
-           />
-         )}
-+        <MessageSaveToNotesButton threadRef={ctx.threadRef} text={plainText} />
-         {promptLink !== null && (
-           <MessageCopyButton
-             text={promptLink}
+ import { usePortalContainer } from "../ui/portal-container";
+@@ -266,3 +267,23 @@ export function AssistantSelectionToolbar({
+       dismiss={dismiss}
+-    />,
++    >
++      <MessageSaveToNotesButton
++        threadRef={threadRef}
++        text={selection.citation.text}
++        onSelectionSave={() => {
++          const current = view.getSelection();
++          if (current?.rangeCount !== 1) return;
++          const saved = selection.sourceAnchor.range;
++          const live = current.getRangeAt(0);
++          if (
++            live.startContainer !== saved.startContainer ||
++            live.startOffset !== saved.startOffset ||
++            live.endContainer !== saved.endContainer ||
++            live.endOffset !== saved.endOffset
++          )
++            return;
++          current.removeAllRanges();
++          dismiss();
++        }}
++      />
++    </AssistantSelectionMenu>,
+     portalContainer ?? document.body,

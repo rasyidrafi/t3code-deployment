@@ -1,34 +1,86 @@
 diff --git a/.env.example b/.env.example
-index fc67dcef94..9cc25098c8 100644
+index fc67dcef94..7298617c43 100644
 --- a/.env.example
 +++ b/.env.example
-@@ -29,3 +29,6 @@ T3CODE_RELAY_URL=https://relay.t3.codes
- # T3CODE_MOBILE_OTLP_TRACES_URL=https://api.axiom.co/v1/traces
- # T3CODE_MOBILE_OTLP_TRACES_DATASET=t3-code-mobile-traces-dev
+@@ -31 +31,4 @@ T3CODE_RELAY_URL=https://relay.t3.codes
  # T3CODE_MOBILE_OTLP_TRACES_TOKEN=xaat-...
 +
 +# Optional runtime environment variable for the T3 server (OpenAI dictation only).
-+T3_OPENAI_TRANSCRIPTION_MODEL=codex/codex-transcribe
++# T3_OPENAI_TRANSCRIPTION_MODEL=whisper-1
 diff --git a/apps/server/src/policy/fixtures/current.json b/apps/server/src/policy/fixtures/current.json
 index b827117448..06b6fb8903 100644
 --- a/apps/server/src/policy/fixtures/current.json
 +++ b/apps/server/src/policy/fixtures/current.json
-@@ -65,6 +65,7 @@
-     "mcpServers": { "value": {}, "locked": true },
-     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
+@@ -67,2 +67,3 @@
      "offeredSourceControlProviders": { "value": {}, "locked": true },
 +    "openaiSpeechBaseUrl": { "value": "", "locked": true },
      "previousWorktreesDirectories": { "value": [], "locked": true },
-     "projectSettingsFolded": { "value": false, "locked": true },
-     "promptSuggestionsEnabled": { "value": true, "locked": true },
+diff --git a/apps/server/src/serverSettings.ts b/apps/server/src/serverSettings.ts
+index 1fbeb61a46..48058bb7bb 100644
+--- a/apps/server/src/serverSettings.ts
++++ b/apps/server/src/serverSettings.ts
+@@ -337,2 +337,35 @@ const secretProviderConfigGuards = new Map(
+ // Rejects a kind this server has not loaded rather than storing a config it cannot check.
++// Validate under the settings write lock, including generic RPCs and provider mutations.
++const checkSpeechDestination = Effect.fn("ServerSettings.checkSpeechDestination")(function* (
++  current: ServerSettings,
++  patch: ServerSettingsPatch,
++  settingsPath: string,
++) {
++  const key = patch.cloudSpeechCredentials?.openai;
++  const before = current.cloudSpeechCredentials.openai;
++  const destination = patch.openaiSpeechBaseUrl;
++  const sameReference =
++    key &&
++    isSecretReference(key) &&
++    isSecretReference(before) &&
++    key.provider === before.provider &&
++    key.reference === before.reference;
++  const unpaired =
++    destination === undefined &&
++    current.openaiSpeechBaseUrl &&
++    key !== undefined &&
++    key !== SECRET_REDACTED &&
++    !sameReference;
++  const redirected =
++    destination !== undefined &&
++    destination !== current.openaiSpeechBaseUrl &&
++    (key === undefined || key === SECRET_REDACTED || sameReference || (destination && !key));
++  if (unpaired || redirected)
++    return yield* new ServerSettingsError({
++      settingsPath,
++      operation: "normalize",
++      cause: "Set the transcription destination and a fresh credential together in Voice settings.",
++    });
++});
++
+ function ensureSecretProviderWritesAllowed(
+@@ -495,3 +528,6 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+       updateTestSettings(
+-        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
++        (currentSettings) =>
++          checkSpeechDestination(currentSettings, patch, "test settings").pipe(
++            Effect.as(applyServerSettingsPatch(currentSettings, patch)),
++          ),
+         guard,
+@@ -501,2 +537,3 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+         Effect.gen(function* () {
++          yield* checkSpeechDestination(currentSettings, patch, "test settings");
+           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
+@@ -1784,2 +1821,3 @@ const make = Effect.gen(function* () {
+         }
++        yield* checkSpeechDestination(current, patch, settingsPath);
+         // An older client echoes a reference as the redacted marker; restore it before vetting so
 diff --git a/apps/server/src/speech/CloudSpeech.test.ts b/apps/server/src/speech/CloudSpeech.test.ts
-index 2a4ca5e09f..38d114cad1 100644
+index 2a4ca5e09f..072772765c 100644
 --- a/apps/server/src/speech/CloudSpeech.test.ts
 +++ b/apps/server/src/speech/CloudSpeech.test.ts
-@@ -310,6 +310,47 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
-   }),
- );
- 
+@@ -75,2 +75,3 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
+       expect(yield* service.configured()).toEqual({
++        openaiBaseUrl: "",
+         openai: true,
+@@ -312,2 +313,57 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
+
 +it.effect("uses the OpenAI base URL and model override, then restores defaults", () =>
 +  Effect.gen(function* () {
 +    const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello" }));
@@ -43,24 +95,38 @@ index 2a4ca5e09f..38d114cad1 100644
 +        ),
 +      ),
 +    );
-+    const transcribe = service
-+      .transcribe(
-+        "openai",
-+        new Uint8Array(new Float32Array([0.5]).buffer),
-+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-+      )
-+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
++    const transcribe = (url = "") =>
++      service
++        .transcribe(
++          "openai",
++          new Uint8Array(new Float32Array([0.5]).buffer),
++          {
++            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
++            speechLanguage: "en",
++            speechCustomWords: [{ term: "Vocabulary", aliases: [] }],
++          },
++          undefined,
++          "float32",
++          url,
++        )
++        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
 +    try {
 +      vi.stubEnv("T3_OPENAI_TRANSCRIPTION_MODEL", " whisper-1 ");
 +      yield* service.setKey("openai", Redacted.make("proxy-key"), "https://proxy.example/api/v1/");
-+      yield* transcribe;
++      expect(yield* Effect.flip(transcribe())).toMatchObject({ reason: "key-changed" });
++      expect(upstream).not.toHaveBeenCalled();
++      yield* transcribe("https://proxy.example/api/v1/");
 +      const [url, init] = upstream.mock.calls[0]!;
 +      expect(String(url)).toBe("https://proxy.example/api/v1/audio/transcriptions");
 +      expect(sentKey(init)).toBe("proxy-key");
 +      expect((init!.body as FormData).get("model")).toBe("whisper-1");
++      const form = init!.body as FormData;
++      expect(form.get("language")).toBe("en");
++      expect(form.get("prompt")).toContain("Vocabulary");
++      expect(form.has("languages[]") || form.has("keywords[]")).toBe(false);
 +      vi.stubEnv("T3_OPENAI_TRANSCRIPTION_MODEL", "  ");
 +      yield* service.setKey("openai", Redacted.make("default-key"));
-+      yield* transcribe;
++      yield* transcribe();
 +      const [defaultUrl, defaultInit] = upstream.mock.calls[1]!;
 +      expect(String(defaultUrl)).toBe("https://api.openai.com/v1/audio/transcriptions");
 +      expect((defaultInit!.body as FormData).get("model")).toBe("gpt-transcribe");
@@ -71,34 +137,78 @@ index 2a4ca5e09f..38d114cad1 100644
 +);
 +
  it.effect("keeps what the provider said on a failed transcription, for the server trace", () =>
-   Effect.gen(function* () {
-     const upstream = vi.fn<typeof fetch>();
+@@ -443 +499,23 @@ it.effect(
+ );
++
++it.effect("rejects unpaired OpenAI replacements and redirected saved references", () =>
++  Effect.gen(function* () {
++    const service = yield* ServerSettings.ServerSettingsService;
++    const reference = { provider: SecretProviderId.make("work"), reference: "op://Work/Voice/key" };
++    const openaiSpeechBaseUrl = "https://proxy.example/v1";
++    yield* service.updateSettings({
++      openaiSpeechBaseUrl,
++      cloudSpeechCredentials: { openai: reference },
++    });
++    yield* Effect.flip(
++      service.updateSettings({ cloudSpeechCredentials: { openai: "replacement" } }),
++    );
++    yield* Effect.flip(
++      service.updateSettings({
++        openaiSpeechBaseUrl: "https://new.example/v1",
++        cloudSpeechCredentials: { openai: reference },
++      }),
++    );
++    expect((yield* service.getSettings).openaiSpeechBaseUrl).toBe(openaiSpeechBaseUrl);
++  }).pipe(Effect.provide(ServerSettings.ServerSettingsService.layerTest())),
++);
 diff --git a/apps/server/src/speech/CloudSpeech.ts b/apps/server/src/speech/CloudSpeech.ts
-index 0314c81515..f565096db4 100644
+index 0314c81515..fa9532a537 100644
 --- a/apps/server/src/speech/CloudSpeech.ts
 +++ b/apps/server/src/speech/CloudSpeech.ts
-@@ -245,7 +245,9 @@ function audioBody(
-   options: SpeechTranscriptionOptions,
- ) {
+@@ -247,5 +247,12 @@ function audioBody(
    const form = new FormData();
 -  form.set("model", endpoints[provider].model);
+-  if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
+-  for (const term of speechRecognitionWords(
 +  const model =
 +    provider === "openai" ? process.env.T3_OPENAI_TRANSCRIPTION_MODEL?.trim() : undefined;
 +  form.set("model", model || endpoints[provider].model);
-   if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
-   for (const term of speechRecognitionWords(
++  const whisper =
++    provider === "openai" &&
++    !!model &&
++    /(?:^|\/)(?:whisper-1|gpt-4o(?:-mini)?-transcribe)$/.test(model);
++  if (language !== "auto")
++    form.set(provider === "openai" && !whisper ? "languages[]" : "language", language);
++  const terms = speechRecognitionWords(
      options.speechHints,
-@@ -298,6 +300,7 @@ export class CloudSpeech extends Context.Service<
-     readonly setKey: (
-       provider: CloudSpeechProvider,
+@@ -253,4 +260,8 @@ function audioBody(
+     provider === "openai" ? (term) => !/[<>\r\n]/.test(term) : undefined,
+-  )) {
+-    form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
++  );
++  if (whisper) {
++    const prompt = Array.from(terms).join(", ");
++    if (prompt) form.set("prompt", prompt);
++  } else {
++    for (const term of terms) form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
+   }
+@@ -300,2 +311,3 @@ export class CloudSpeech extends Context.Service<
        key: Redacted.Redacted<string> | SecretReference | null,
 +      baseUrl?: string,
      ) => Effect.Effect<void, ServerSettingsError>;
-     readonly transcribe: (
-       provider: CloudSpeechProvider,
-@@ -786,8 +789,11 @@ export const layer = Layer.effect(
-     const setKey = Effect.fn("CloudSpeech.setKey")(function* (
-       provider: CloudSpeechProvider,
+@@ -307,2 +319,3 @@ export class CloudSpeech extends Context.Service<
+       encoding?: SpeechAudioEncoding | "m4a",
++      openaiBaseUrl?: string,
+     ) => Effect.Effect<string, CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError>;
+@@ -366,4 +379,6 @@ export const layer = Layer.effect(
+     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
+-      const { openai, xai, openrouter, elevenlabs } = yield* credentials;
++      const snapshot = yield* settings.getSettings;
++      const { openai, xai, openrouter, elevenlabs } = snapshot.cloudSpeechCredentials;
+       const keys: CloudSpeechKeys = {
++        openaiBaseUrl: snapshot.openaiSpeechBaseUrl,
+         openai: Boolean(openai),
+@@ -788,4 +803,7 @@ export const layer = Layer.effect(
        key: Redacted.Redacted<string> | SecretReference | null,
 +      baseUrl?: string,
      ) {
@@ -106,21 +216,17 @@ index 0314c81515..f565096db4 100644
 +        // A new key from an older client must not be sent to a previous custom host.
 +        ...(provider === "openai" ? { openaiSpeechBaseUrl: key ? (baseUrl ?? "") : "" } : {}),
          cloudSpeechCredentials: {
-           [provider]: Redacted.isRedacted(key) ? Redacted.value(key) : (key ?? ""),
-         },
-@@ -801,7 +807,8 @@ export const layer = Layer.effect(
-         model?: string,
+@@ -802,4 +820,8 @@ export const layer = Layer.effect(
          encoding: SpeechAudioEncoding | "m4a" = "float32",
++        openaiBaseUrl = "",
        ) {
 -        const source = (yield* credentials)[provider];
 +        const snapshot = yield* settings.getSettings;
++        if (provider === "openai" && snapshot.openaiSpeechBaseUrl !== openaiBaseUrl)
++          return yield* new CloudSpeechError({ provider, reason: "key-changed" });
 +        const source = snapshot.cloudSpeechCredentials[provider];
          if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
-         if (provider === "openrouter" && (!model || !isModelId(model)))
-           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
-@@ -842,7 +849,11 @@ export const layer = Layer.effect(
-             `dictation.${format}`,
-             { type: format === "m4a" ? "audio/mp4" : "audio/wav" },
+@@ -844,3 +866,7 @@ export const layer = Layer.effect(
            );
 -        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
 +        const url =
@@ -129,11 +235,7 @@ index 0314c81515..f565096db4 100644
 +            : endpoints[provider].url;
 +        const request = HttpClientRequest.post(url).pipe(
            authorize(provider, key),
-           provider === "openrouter"
-             ? openRouterBody(model!, audio, language, format)
-@@ -853,8 +864,13 @@ export const layer = Layer.effect(
-         const unavailable = (cause: unknown) =>
-           new CloudSpeechError({ provider, reason: "unavailable", cause });
+@@ -855,4 +881,9 @@ export const layer = Layer.effect(
          // A catalog fetch or vault lookup may have outlived the credential it started with.
 -        const current = (yield* credentials)[provider];
 -        if (!source || !current || !sameCredential(source, current))
@@ -145,15 +247,11 @@ index 0314c81515..f565096db4 100644
 +          (provider === "openai" && latest.openaiSpeechBaseUrl !== snapshot.openaiSpeechBaseUrl)
 +        )
            return yield* new CloudSpeechError({
-             provider,
-             reason: current ? "key-changed" : "missing-key",
 diff --git a/apps/server/src/speech/http.test.ts b/apps/server/src/speech/http.test.ts
 index 497c3235b2..21584ab612 100644
 --- a/apps/server/src/speech/http.test.ts
 +++ b/apps/server/src/speech/http.test.ts
-@@ -410,9 +410,9 @@ effectIt.effect(
-                 return { openai: stored, xai: false };
-               }),
+@@ -412,5 +412,5 @@ effectIt.effect(
              models: Effect.succeed([{ id: "acme/transcribe-1", name: "Acme Transcribe" }]),
 -            setKey: (provider, key) =>
 +            setKey: (provider, key, baseUrl) =>
@@ -161,11 +259,7 @@ index 497c3235b2..21584ab612 100644
 -                save(provider, key);
 +                save(provider, key, baseUrl);
                  stored =
-                   provider === "openai" &&
-                   Redacted.isRedacted(key) &&
-@@ -463,12 +463,20 @@ effectIt.effect(
-         Effect.promise(() =>
-           handler(new Request(`http://localhost/api/voice/cloud/${path}`, init), context),
+@@ -465,2 +465,9 @@ effectIt.effect(
          );
 +      const invalidUrl = yield* call("openai/key", {
 +        method: "POST",
@@ -175,7 +269,7 @@ index 497c3235b2..21584ab612 100644
 +      expect(invalidUrl.status).toBe(400);
 +      expect(save).not.toHaveBeenCalled();
        const saved = yield* call("openai/key", {
-         method: "POST",
+@@ -468,5 +475,6 @@ effectIt.effect(
          headers: { "content-type": "application/json" },
 -        body: JSON.stringify({ key: "fixture" }),
 +        body: JSON.stringify({ key: "fixture", baseUrl: "http://localhost:8000/v1" }),
@@ -183,37 +277,44 @@ index 497c3235b2..21584ab612 100644
        expect(saved.status).toBe(204);
 +      expect(save).toHaveBeenCalledWith("openai", expect.anything(), "http://localhost:8000/v1");
        expect(yield* Effect.promise(() => saved.text())).toBe("");
-       const keys = yield* call("keys");
-       expect(yield* Effect.promise(() => keys.json())).toEqual({
-@@ -494,7 +502,7 @@ effectIt.effect(
-       expect(save).toHaveBeenCalledTimes(1);
-       scopes.add(AuthProvidersManageScope);
+@@ -496,3 +504,3 @@ effectIt.effect(
        expect((yield* setReference(reference)).status).toBe(204);
 -      expect(save).toHaveBeenLastCalledWith("xai", reference);
 +      expect(save).toHaveBeenLastCalledWith("xai", reference, undefined);
        expect((yield* setReference(reference.reference)).status).toBe(400);
-       expect(save).toHaveBeenCalledTimes(2);
-       const failed = yield* call("openai/transcribe", {
 diff --git a/apps/server/src/speech/http.ts b/apps/server/src/speech/http.ts
-index d03ee3416b..24413d2941 100644
+index d03ee3416b..1043b3fecd 100644
 --- a/apps/server/src/speech/http.ts
 +++ b/apps/server/src/speech/http.ts
-@@ -326,7 +326,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
-             yield* requireEnvironmentScope(scope);
-           }
+@@ -328,3 +328,3 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
            yield* cloud
 -            .setKey(args.params.provider, args.payload.key)
 +            .setKey(args.params.provider, args.payload.key, args.payload.baseUrl)
              .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
-         }),
-       )
+@@ -410,2 +410,3 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
+               decoded.value.encoding,
++              args.query.openaiBaseUrl,
+             )
 diff --git a/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx b/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
-index 61e1235e1d..cbb05f9116 100644
+index 61e1235e1d..1a130a1fc7 100644
 --- a/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
 +++ b/apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx
-@@ -142,7 +142,11 @@ it("enables the chosen provider only after a successful setup", async () => {
+@@ -111,2 +111,7 @@ it("cancelling a provider's setup keeps the current destination and writes nothi
        const dialog = page.getByRole("dialog");
-       await dialog.getByRole("combobox", { name: "OpenAI API key source" }).click();
++      await dialog.getByLabelText("Base URL (optional)").fill("https://proxy.example/v1");
++      await expect
++        .element(dialog.getByText(/Update this server to use a custom transcription endpoint/))
++        .toBeVisible();
++      await expect.element(dialog.getByRole("button", { name: "Save and enable" })).toBeDisabled();
+       await dialog.getByRole("button", { name: "Cancel" }).click();
+@@ -126,3 +131,5 @@ it("enables the chosen provider only after a successful setup", async () => {
+       if (url.pathname === "/api/voice/cloud/keys")
+-        return Promise.resolve(Response.json({ openai: writes.length > 0, xai: true }));
++        return Promise.resolve(
++          Response.json({ openaiBaseUrl: "", openai: writes.length > 0, xai: true }),
++        );
+       if (url.pathname !== "/api/voice/cloud/openai/key") return null;
+@@ -144,3 +151,7 @@ it("enables the chosen provider only after a successful setup", async () => {
        await page.getByRole("option", { name: "Work vault" }).click();
 +      const baseUrl = dialog.getByLabelText("Base URL (optional)");
 +      await baseUrl.fill("https://proxy.example/v1?token=secret");
@@ -221,11 +322,7 @@ index 61e1235e1d..cbb05f9116 100644
 +      await expect.element(dialog.getByRole("button", { name: "Save and enable" })).toBeDisabled();
 +      await baseUrl.fill("https://proxy.example/v1");
        await userEvent.keyboard("{Enter}");
-       await expect.element(dialog.getByRole("alert")).toBeVisible();
-       expect(writes).toEqual([]);
-@@ -151,7 +155,12 @@ it("enables the chosen provider only after a successful setup", async () => {
-       await userEvent.keyboard("{Enter}");
-       await expect.element(dialog).not.toBeInTheDocument();
+@@ -153,3 +164,8 @@ it("enables the chosen provider only after a successful setup", async () => {
        await expect.element(destination).toHaveTextContent("OpenAI via Laptop");
 -      expect(writes).toEqual([{ key: { provider: "work", reference: "op://Work/Voice/key" } }]);
 +      expect(writes).toEqual([
@@ -235,88 +332,99 @@ index 61e1235e1d..cbb05f9116 100644
 +        },
 +      ]);
      },
-   );
- });
 diff --git a/apps/web/src/components/settings/CloudVoiceConfiguration.tsx b/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
-index d5d63b12c9..982ea2fd2d 100644
+index d5d63b12c9..90e4d41650 100644
 --- a/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
 +++ b/apps/web/src/components/settings/CloudVoiceConfiguration.tsx
-@@ -24,6 +24,7 @@ import {
- } from "@t3tools/contracts/settingsSecretValue";
- import {
+@@ -26,2 +26,3 @@ import {
    CloudSpeechApiKey,
 +  OpenAiSpeechBaseUrl,
    DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
-   CLOUD_SPEECH_LABELS,
-   CLOUD_SPEECH_PROVIDER_NAMES,
-@@ -81,6 +82,7 @@ export function useCloudRead<A, E>(
-   if (current.prepared !== prepared) setCurrent(make(prepared));
-   return [useAtomValue(current.atom), useAtomRefresh(current.atom)] as const;
+@@ -83,2 +84,3 @@ export function useCloudRead<A, E>(
  }
 +const isBaseUrl = Schema.is(OpenAiSpeechBaseUrl);
  const isApiKey = Schema.is(CloudSpeechApiKey);
- type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
- 
-@@ -202,6 +204,11 @@ export function CloudVoiceConfiguration({
-   const [busy, setBusy] = useState(false);
-   const [error, setError] = useState("");
+@@ -174,3 +176,3 @@ export function CloudVoiceConfiguration({
+   provider,
+-  active,
++  active: selectedProvider,
+   close,
+@@ -196,2 +198,9 @@ export function CloudVoiceConfiguration({
+   const grant = choice === "off" ? null : choice;
++  const reportedUrl = AsyncResult.isSuccess(presence) ? presence.value?.openaiBaseUrl : undefined;
++  const savedUrl = reportedUrl ?? environment.serverConfig?.settings?.openaiSpeechBaseUrl ?? "";
++  const grantedUrl =
++    grant?.destination.kind === "cloud" && grant.destination.provider === "openai"
++      ? (grant.destination.openaiBaseUrl ?? "")
++      : "";
++  const active = selectedProvider && (provider !== "openai" || grantedUrl === savedUrl);
+   const currentModel =
+@@ -204,2 +213,7 @@ export function CloudVoiceConfiguration({
    const saved = AsyncResult.isSuccess(presence) ? presence.value?.[provider] : undefined;
 +  const openai = provider === "openai";
-+  const savedUrl = environment.serverConfig?.settings?.openaiSpeechBaseUrl ?? "";
 +  const [urlDraft, setUrlDraft] = useState<string | null>(null);
 +  const baseUrl = (urlDraft ?? savedUrl).trim();
-+  const validUrl = !openai || isBaseUrl(baseUrl);
++  const unsupported = openai && !!baseUrl && reportedUrl === undefined;
++  const validUrl = !openai || (!unsupported && isBaseUrl(baseUrl));
    const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.[provider];
-   const sources =
-     canUseReferences &&
-@@ -230,8 +237,8 @@ export function CloudVoiceConfiguration({
-       reference.reference === credential.reference
-     );
+@@ -232,4 +246,4 @@ export function CloudVoiceConfiguration({
    const connected = canUse && prepared !== null;
 -  // Fixed providers edit the key only when nothing is saved or the device already uses them.
 -  const editingKey = canManage && saved !== undefined && (routed || active || !saved);
 +  // OpenAI also lets administrators review the destination before enabling dictation.
 +  const editingKey = canManage && saved !== undefined && (routed || openai || active || !saved);
    const keyReady = draft.trim() ? credential !== undefined : Boolean(saved);
-   // The model is chosen in voice settings once OpenRouter is set up; it starts at the default.
-   const destination = (): CloudDestination =>
-@@ -244,7 +251,10 @@ export function CloudVoiceConfiguration({
+@@ -244,5 +258,19 @@ export function CloudVoiceConfiguration({
          }
-       : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
+-      : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
++      : {
++          kind: "cloud",
++          provider: provider as "openai" | "xai",
++          environmentId: id,
++          ...(openai && baseUrl ? { openaiBaseUrl: baseUrl } : {}),
++        };
    const enable = () => chooseAudioDestination(destination());
 -  const canSubmit = routed ? keyReady && (!active || keyChanged) : credential !== undefined;
-+  const useSavedOpenAi = openai && saved && !active && !draft.trim() && baseUrl === savedUrl;
++  const useSavedOpenAi =
++    openai &&
++    saved &&
++    !active &&
++    (!draft.trim() || (credential && !keyChanged)) &&
++    validUrl &&
++    baseUrl === savedUrl;
 +  const canSubmit = routed
 +    ? keyReady && (!active || keyChanged)
-+    : useSavedOpenAi || (credential !== undefined && validUrl);
- 
-   const saveKey = async (value: SettingsSecretValue | null, thenEnable: boolean) => {
-     if (!connected || !canManage || busy) return;
-@@ -252,7 +262,9 @@ export function CloudVoiceConfiguration({
-     setBusy(true);
-     try {
++    : useSavedOpenAi || (keyChanged && validUrl);
+
+@@ -254,3 +282,5 @@ export function CloudVoiceConfiguration({
        const commit = thenEnable ? pendingCloudAudioChoice(destination()) : null;
 -      await runEnvironmentSpeech(setCloudSpeechKey(prepared, provider, value));
 +      await runEnvironmentSpeech(
 +        setCloudSpeechKey(prepared, provider, value, openai && value ? baseUrl : undefined),
 +      );
        refresh();
-       commit?.();
-       close();
-@@ -353,7 +365,9 @@ export function CloudVoiceConfiguration({
-               ? gt`Everyone using ${{ name }} for dictation on ${{ environment: environment.label }} will lose access.`
-               : active && !routed
+@@ -265,4 +295,4 @@ export function CloudVoiceConfiguration({
+     if (!canSubmit || busy) return;
+-    if (credential !== undefined && (!routed || keyChanged))
+-      return void saveKey(credential, !active);
++    if (credential !== undefined && keyChanged)
++      return void saveKey(credential, !active || (openai && baseUrl !== savedUrl));
+     if (!active) enable();
+@@ -326,3 +356,5 @@ export function CloudVoiceConfiguration({
+         <p className="text-sm text-muted-foreground">
+-          {gt`Updating the key keeps dictation enabled.`}
++          {openai && baseUrl !== savedUrl
++            ? gt`Saving confirms this new destination for dictation on this device.`
++            : gt`Updating the key keeps dictation enabled.`}
+         </p>
+@@ -355,3 +387,5 @@ export function CloudVoiceConfiguration({
                  ? gt`Anyone with dictation access to ${{ environment: environment.label }} can use this API key.`
 -                : cloudSpeechDisclosure(provider, environment.label, messages)}
 +                : openai && baseUrl
 +                  ? gt`After you stop, ${{ environment: environment.label }} sends your recording and vocabulary hints, including project names, to the configured transcription endpoint.`
 +                  : cloudSpeechDisclosure(provider, environment.label, messages)}
            </DialogDescription>
-         </DialogHeader>
-         {!remove && (
-@@ -431,6 +445,30 @@ export function CloudVoiceConfiguration({
-                 }}
-               >
+@@ -433,2 +467,28 @@ export function CloudVoiceConfiguration({
                  {keyField}
 +                {openai && (
 +                  <>
@@ -334,20 +442,18 @@ index d5d63b12c9..982ea2fd2d 100644
 +                      aria-describedby="voice-openai-base-url-help"
 +                    />
 +                    <p id="voice-openai-base-url-help" className="text-sm text-muted-foreground">
-+                      {!validUrl
-+                        ? gt`Use HTTPS or local HTTP without credentials, a query, or a fragment.`
-+                        : saved && baseUrl !== savedUrl
-+                          ? gt`Enter the API key for this destination to save the change.`
-+                          : gt`Leave blank for OpenAI. This server sends audio and the API key to this URL for all devices.`}
++                      {unsupported
++                        ? gt`Update this server to use a custom transcription endpoint.`
++                        : !validUrl
++                          ? gt`Use HTTPS or local HTTP without credentials, a query, or a fragment.`
++                          : saved && baseUrl !== savedUrl
++                            ? gt`Enter the API key for this destination to save the change.`
++                            : gt`Leave blank for OpenAI. This server sends audio and the API key to this URL for all devices.`}
 +                    </p>
 +                  </>
 +                )}
                </form>
-             ) : !saved ? (
-               <p>
-@@ -443,6 +481,11 @@ export function CloudVoiceConfiguration({
-                 <T>This choice applies only to this device. Choose Off to stop sharing.</T>
-               </p>
+@@ -445,2 +505,7 @@ export function CloudVoiceConfiguration({
              )}
 +            {openai && savedUrl && !editingKey && (
 +              <p className="break-all text-sm text-muted-foreground">
@@ -355,34 +461,133 @@ index d5d63b12c9..982ea2fd2d 100644
 +              </p>
 +            )}
            </DialogPanel>
-         )}
-         {error && (
-@@ -485,8 +528,8 @@ export function CloudVoiceConfiguration({
-                 </Button>
-               ) : null
+@@ -487,4 +552,4 @@ export function CloudVoiceConfiguration({
              ) : editingKey ? (
 -              <Button type="submit" form={formId} size="sm" disabled={busy || !credential}>
 -                {active ? gt`Save key` : gt`Save and enable`}
 +              <Button type="submit" form={formId} size="sm" disabled={busy || !canSubmit}>
 +                {active ? gt`Save key` : useSavedOpenAi ? gt`Use OpenAI` : gt`Save and enable`}
                </Button>
-             ) : saved && !active ? (
-               <Button
+diff --git a/apps/web/src/speech/browserVoiceInput.ts b/apps/web/src/speech/browserVoiceInput.ts
+index d471982804..5a445667d7 100644
+--- a/apps/web/src/speech/browserVoiceInput.ts
++++ b/apps/web/src/speech/browserVoiceInput.ts
+@@ -37,2 +37,3 @@ export function createBrowserVoiceInputPlatform(input: {
+   readonly prepared: PreparedConnection;
++  readonly openaiBaseUrl?: string | undefined;
+   readonly cloudProvider?: CloudSpeechProvider | undefined;
+@@ -75,2 +76,3 @@ export function createBrowserVoiceInputPlatform(input: {
+                 input.cloudModel,
++                input.openaiBaseUrl,
+               )
+@@ -105,3 +107,3 @@ export function createBrowserVoiceInputPlatform(input: {
+       await runEnvironmentSpeech(
+-        requireCloudSpeechKey(input.prepared, input.cloudProvider),
++        requireCloudSpeechKey(input.prepared, input.cloudProvider, input.openaiBaseUrl),
+         options,
+diff --git a/apps/web/src/speech/useEnvironmentSpeechInput.ts b/apps/web/src/speech/useEnvironmentSpeechInput.ts
+index a97083ed7b..0339c35c64 100644
+--- a/apps/web/src/speech/useEnvironmentSpeechInput.ts
++++ b/apps/web/src/speech/useEnvironmentSpeechInput.ts
+@@ -216,2 +216,5 @@ export function useVoiceTranscriptionDestination() {
+     ...(provider ? { cloudProvider: provider } : {}),
++    ...(cloud?.provider === "openai" && cloud.openaiBaseUrl
++      ? { openaiBaseUrl: cloud.openaiBaseUrl }
++      : {}),
+     ...(model ? { cloudModel: model } : {}),
+@@ -274,2 +277,3 @@ export function useEnvironmentSpeechInput(input: HookInput) {
+     cloudProvider,
++    openaiBaseUrl: destination.openaiBaseUrl,
+     cloudModel,
+diff --git a/apps/web/src/speech/voiceInputSession.ts b/apps/web/src/speech/voiceInputSession.ts
+index 5421351a9d..b69fa6f54e 100644
+--- a/apps/web/src/speech/voiceInputSession.ts
++++ b/apps/web/src/speech/voiceInputSession.ts
+@@ -101,2 +101,3 @@ type SessionKey = {
+   readonly grantId: string | null;
++  readonly openaiBaseUrl?: string | undefined;
+   readonly cloudProvider: CloudSpeechProvider | undefined;
+@@ -218,2 +219,3 @@ export class VoiceInputSession {
+           cloudModel: key.cloudModel,
++          openaiBaseUrl: key.openaiBaseUrl,
+           onText: (preview) => {
+@@ -482,2 +484,3 @@ function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
+     session.key.cloudProvider === key.cloudProvider &&
++    session.key.openaiBaseUrl === key.openaiBaseUrl &&
+     session.key.cloudModel === key.cloudModel
+@@ -529,2 +532,3 @@ export function useRetainedVoiceInputSession(input: {
+   readonly onDevice?: boolean | undefined;
++  readonly openaiBaseUrl?: string | undefined;
+   readonly cloudProvider?: CloudSpeechProvider | undefined;
+@@ -536,3 +540,3 @@ export function useRetainedVoiceInputSession(input: {
+   useEffect(() => (recording ? retainVoiceInputSession(recording.key) : undefined), [recording]);
+-  const { cloudProvider, cloudModel } = input;
++  const { cloudProvider, cloudModel, openaiBaseUrl } = input;
+   const prepared = input.onDevice ? null : input.prepared;
+@@ -543,6 +547,6 @@ export function useRetainedVoiceInputSession(input: {
+     if (!ready || typeof navigator === "undefined") return;
+-    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
+-  }, [ready, prepared, grantId, cloudProvider, cloudModel]);
++    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel, openaiBaseUrl });
++  }, [ready, prepared, grantId, cloudProvider, cloudModel, openaiBaseUrl]);
+   const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
+-    ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
++    ready ? findSession({ prepared, grantId, cloudProvider, cloudModel, openaiBaseUrl }) : null,
+   );
 diff --git a/packages/client-runtime/src/voice-input/environment.ts b/packages/client-runtime/src/voice-input/environment.ts
-index ef9ab12748..13da9450de 100644
+index ef9ab12748..eac18f5f53 100644
 --- a/packages/client-runtime/src/voice-input/environment.ts
 +++ b/packages/client-runtime/src/voice-input/environment.ts
-@@ -137,6 +137,7 @@ export const setCloudSpeechKey = (
-   prepared: PreparedConnection,
+@@ -121,2 +121,3 @@ export const requireCloudSpeechKey = (
    provider: CloudSpeechProvider,
-   key: SettingsSecretValue | null,
-+  baseUrl?: string,
++  openaiBaseUrl = "",
  ) =>
-   request({
+@@ -124,10 +125,17 @@ export const requireCloudSpeechKey = (
+     Effect.flatMap((keys) =>
+-      keys[provider]
+-        ? Effect.void
+-        : Effect.fail(
++      provider === "openai" && (keys.openaiBaseUrl ?? "") !== openaiBaseUrl
++        ? Effect.fail(
+             new VoiceTranscriptionError({
+               code: "unavailable",
+-              message: new CloudSpeechError({ provider, reason: "missing-key" }).message,
++              message: "The dictation destination changed. Confirm it in Settings → Voice.",
+             }),
+-          ),
++          )
++        : keys[provider]
++          ? Effect.void
++          : Effect.fail(
++              new VoiceTranscriptionError({
++                code: "unavailable",
++                message: new CloudSpeechError({ provider, reason: "missing-key" }).message,
++              }),
++            ),
+     ),
+@@ -135,3 +143,3 @@ export const requireCloudSpeechKey = (
+
+-export const setCloudSpeechKey = (
++export const setCloudSpeechKey = Effect.fn("clientRuntime.voiceInput.setCloudSpeechKey")(function* (
+   prepared: PreparedConnection,
+@@ -139,4 +147,14 @@ export const setCloudSpeechKey = (
+   key: SettingsSecretValue | null,
+-) =>
+-  request({
++  baseUrl?: string,
++) {
++  if (
++    provider === "openai" &&
++    baseUrl &&
++    (yield* getCloudSpeechKeys(prepared)).openaiBaseUrl === undefined
++  )
++    return yield* new VoiceTranscriptionError({
++      code: "unavailable",
++      message: "Update this server to use a custom transcription endpoint.",
++    });
++  return yield* request({
      group: "voice",
-@@ -147,7 +148,10 @@ export const setCloudSpeechKey = (
-       client.setCloudKey({
-         headers,
+@@ -149,5 +167,9 @@ export const setCloudSpeechKey = (
          params: { provider },
 -        payload: { key: typeof key === "string" ? Redacted.make(key) : key },
 +        payload: {
@@ -391,72 +596,69 @@ index ef9ab12748..13da9450de 100644
 +        },
        }),
    });
- 
++});
+
+@@ -217,4 +239,8 @@ export const transcribeCloudPcm = (
+   model?: CloudSpeechModelId,
++  openaiBaseUrl?: string,
+ ) => {
+-  const query = model === undefined ? {} : { model };
++  const query = {
++    ...(model ? { model } : {}),
++    ...(provider === "openai" && openaiBaseUrl ? { openaiBaseUrl } : {}),
++  };
+   return request({
 diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
-index a8677ce035..6cb61c01cf 100644
+index a8677ce035..fb44a823e6 100644
 --- a/packages/contracts/src/environmentHttp.ts
 +++ b/packages/contracts/src/environmentHttp.ts
-@@ -79,6 +79,7 @@ import {
- } from "./baseSchemas.ts";
- import {
+@@ -81,2 +81,3 @@ import {
    CloudSpeechApiKey,
 +  OpenAiSpeechBaseUrl,
    CloudSpeechError,
-   CloudSpeechKeys,
-   CloudSpeechModelId,
-@@ -957,6 +958,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
-         key: Schema.NullOr(
-           Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
+@@ -959,2 +960,3 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
          ),
 +        baseUrl: Schema.optionalKey(OpenAiSpeechBaseUrl),
        }),
-       success: HttpApiSchema.NoContent,
-       error: EnvironmentScopedOperationErrors,
+@@ -1002,3 +1004,6 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
+       params: Schema.Struct({ provider: CloudSpeechProvider }),
+-      query: Schema.Struct({ model: Schema.optionalKey(CloudSpeechModelId) }),
++      query: Schema.Struct({
++        model: Schema.optionalKey(CloudSpeechModelId),
++        openaiBaseUrl: Schema.optionalKey(OpenAiSpeechBaseUrl),
++      }),
+       payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
 diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
-index b71087de55..be0131c1b6 100644
+index b71087de55..69e6a55eba 100644
 --- a/packages/contracts/src/settings.ts
 +++ b/packages/contracts/src/settings.ts
-@@ -66,6 +66,7 @@ import {
- import { PullRequestMergeMethod } from "./pullRequest.ts";
- import {
+@@ -68,2 +68,3 @@ import {
    CloudSpeechModelId,
 +  OpenAiSpeechBaseUrl,
    SpeechAcceleration,
-   SpeechCorrectionCue,
-   SpeechCustomWords,
-@@ -1586,6 +1587,7 @@ export const ServerSettings = Schema.Struct({
-   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
+@@ -423,2 +424,3 @@ export const VoiceTranscriptionDestination = Schema.Union([
+     provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
++    openaiBaseUrl: Schema.optionalKey(OpenAiSpeechBaseUrl),
+   }),
+@@ -1588,2 +1590,3 @@ export const ServerSettings = Schema.Struct({
    enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 +  openaiSpeechBaseUrl: OpenAiSpeechBaseUrl.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
    cloudSpeechCredentials: CloudSpeechCredentials.pipe(
-     Schema.withDecodingDefault(
-       Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
-@@ -2398,6 +2400,7 @@ export const ServerSettingsPatch = Schema.Struct({
-   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
-   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
+@@ -2400,2 +2403,3 @@ export const ServerSettingsPatch = Schema.Struct({
    enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
 +  openaiSpeechBaseUrl: Schema.optionalKey(OpenAiSpeechBaseUrl),
    cloudSpeechCredentials: Schema.optionalKey(
-     Schema.Struct({
-       openai: Schema.optionalKey(SettingsSecretValue),
-@@ -2574,6 +2577,8 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
-  */
- export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
+@@ -2576,2 +2580,4 @@ export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
    Struct.omit([
 +    // Only setCloudKey may change the destination, together with a fresh credential.
 +    "openaiSpeechBaseUrl",
      "rememberCodexMcpToolApproval",
-     "telemetryTier",
-     "telemetryTierUpdatedAt",
 diff --git a/packages/contracts/src/speech.ts b/packages/contracts/src/speech.ts
-index 7a5dfc3661..d2c0c35543 100644
+index 7a5dfc3661..5c82f81235 100644
 --- a/packages/contracts/src/speech.ts
 +++ b/packages/contracts/src/speech.ts
-@@ -9,6 +9,25 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
-   Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
- );
- 
+@@ -11,2 +11,21 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
+
 +// The server sends both microphone audio and the bearer token to this origin.
 +export const OpenAiSpeechBaseUrl = Schema.String.check(
 +  Schema.isMaxLength(2048),
@@ -477,5 +679,8 @@ index 7a5dfc3661..d2c0c35543 100644
 +);
 +
  export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter", "elevenlabs"]);
- export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
- export const CLOUD_SPEECH_LABELS = {
+@@ -27,2 +46,4 @@ export const CLOUD_SPEECH_PROVIDER_NAMES = {
+ export const CloudSpeechKeys = Schema.Struct({
++  // Presence explicitly advertises endpoint-bound dictation support.
++  openaiBaseUrl: Schema.optionalKey(OpenAiSpeechBaseUrl),
+   openai: Schema.Boolean,

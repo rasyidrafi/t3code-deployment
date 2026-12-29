@@ -1,29 +1,3 @@
-diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
-index 26d1c2e0d3..028259de0b 100644
---- a/apps/web/public/manifest.webmanifest
-+++ b/apps/web/public/manifest.webmanifest
-@@ -4,6 +4,7 @@
-   "short_name": "T3 Code",
-   "start_url": "/",
-   "scope": "/",
-+  "display_override": ["window-controls-overlay"],
-   "display": "standalone",
-   "background_color": "#161616",
-   "theme_color": "#161616",
-diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
-index 7d073b30d9..2acc5d52c3 100644
---- a/apps/web/src/appInit.tsx
-+++ b/apps/web/src/appInit.tsx
-@@ -291,8 +291,8 @@ export function startAppServices(): AppRouter {
- 
-   if (isElectron) {
-     syncDocumentElectronPlatformClasses(navigator.platform);
--    syncDocumentWindowControlsOverlayClass();
-   }
-+  syncDocumentWindowControlsOverlayClass();
- 
-   syncDocumentPinchZoomAttribute();
-   installDesktopPasteAsText(window.desktopBridge, window);
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
 index c2dc3f3c38..de62f5b0e4 100644
 --- a/apps/web/src/components/ChatView.tsx
@@ -38,7 +12,7 @@ index c2dc3f3c38..de62f5b0e4 100644
  import {
 @@ -625,6 +626,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
    shell?.worktreePath ?? null;
- 
+
  export default function ChatView(props: ChatViewProps) {
 +  const hasTitleBar = useNativeTitlebarHeight() > 0 || isElectron;
    const gt = useGT();
@@ -61,53 +35,147 @@ index c2dc3f3c38..de62f5b0e4 100644
 +            {hasTitleBar && rightPanelControlsAtRoot ? (
                <span
                  aria-hidden
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -9,2 +9,3 @@
+   "theme_color": "#161616",
++  "display_override": ["window-controls-overlay"],
+   "icons": [
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -26,2 +26,3 @@
+ import { cn } from "../../lib/utils";
++import { useNativeTitlebarHeight } from "../../lib/windowControlsOverlay";
+ import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+@@ -63,2 +64,3 @@
+   const environmentIdentificationMode = useEnvironmentIdentificationMode();
++  const hasCaption = useNativeTitlebarHeight() > 0 || isElectron;
+   const gt = useGT();
+@@ -77,3 +79,3 @@
+         "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+-        isElectron && "drag-region",
++        hasCaption && "drag-region",
+       )}
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
-index 0933370c41..13b31ef8bb 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx
 +++ b/apps/web/src/components/RightPanelTabs.tsx
-@@ -72,6 +72,7 @@ import {
- } from "react";
- 
+@@ -74,2 +74,3 @@
  import { isElectron } from "~/env";
 +import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
  import type { DesktopPreviewOverlay } from "~/previewStateStore";
- import { linkedThreadTitle } from "~/linkedThreadSurface";
- import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
-@@ -1294,7 +1295,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
-   const gt = useGT();
-   const messages = useMessages();
+@@ -1296,2 +1297,4 @@
    const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
--  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
-+  const hasTitleBar = useNativeTitlebarHeight() > 0 || isElectron;
-+  const ownsDesktopTitleBar = hasTitleBar && props.mode === "inline";
-   const browserProfiles = useBrowserDefaults().profiles;
-   const { resolvedTheme } = useTheme();
-   const tabListRef = useRef<HTMLDivElement>(null);
++  const overlayHeight = useNativeTitlebarHeight();
++  const separateCaption = !isElectron && overlayHeight > 0 && props.mode === "inline";
+   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+@@ -1748,2 +1751,5 @@
+     >
++      {separateCaption && (
++        <div aria-hidden className="drag-region shrink-0" style={{ height: overlayHeight }} />
++      )}
+       <div
+@@ -1751,3 +1757,3 @@
+           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
+-          props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
++          props.mode === "inline" && !props.layoutControls && !separateCaption ? "pr-28" : "pr-3",
+           ownsDesktopTitleBar && "drag-region",
+diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
+index 7d073b30d9..2acc5d52c3 100644
+--- a/apps/web/src/appInit.tsx
++++ b/apps/web/src/appInit.tsx
+@@ -293,4 +293,4 @@ export function startAppServices(): AppRouter {
+     syncDocumentElectronPlatformClasses(navigator.platform);
+-    syncDocumentWindowControlsOverlayClass();
+   }
++  syncDocumentWindowControlsOverlayClass();
+
+diff --git a/apps/web/src/components/NoProjectsHero.tsx b/apps/web/src/components/NoProjectsHero.tsx
+index 3caafef602..f454460c2c 100644
+--- a/apps/web/src/components/NoProjectsHero.tsx
++++ b/apps/web/src/components/NoProjectsHero.tsx
+@@ -11,3 +11,3 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
+ import { SidebarInset } from "./ui/sidebar";
+-import { WorkspacePageHeader } from "./WorkspacePageHeader";
++import { WorkspaceCaption } from "./WorkspacePageHeader";
+
+@@ -28,3 +28,3 @@ export function NoProjectsHero() {
+         {/* The desktop window only moves where CSS opts in, so keep a titlebar strip. */}
+-        {isElectron ? <WorkspacePageHeader electron /> : null}
++        <WorkspaceCaption electron={isElectron} />
+         <Empty size="hero" className="flex-1">
 diff --git a/apps/web/src/components/WorkspacePageHeader.tsx b/apps/web/src/components/WorkspacePageHeader.tsx
-index 9c4f455ffe..257611f8d0 100644
+index 9c4f455ffe..ee6750430c 100644
 --- a/apps/web/src/components/WorkspacePageHeader.tsx
 +++ b/apps/web/src/components/WorkspacePageHeader.tsx
-@@ -1,6 +1,7 @@
- import type { ComponentPropsWithoutRef } from "react";
- 
+@@ -3,2 +3,3 @@ import type { ComponentPropsWithoutRef } from "react";
  import { cn } from "../lib/utils";
 +import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
  import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
- 
- export function WorkspacePageHeader({
-@@ -12,12 +13,13 @@ export function WorkspacePageHeader({
-   readonly electron?: boolean;
-   readonly reserveNativeControls?: boolean;
+@@ -7,3 +8,3 @@ export function WorkspacePageHeader({
+   electron = false,
+-  reserveNativeControls = electron,
++  reserveNativeControls,
+   className,
+@@ -14,2 +15,3 @@ export function WorkspacePageHeader({
  }) {
 +  const overlay = useNativeTitlebarHeight() > 0 && !electron;
    return (
-     <header
-       className={cn(
+@@ -18,4 +20,5 @@ export function WorkspacePageHeader({
          "flex h-[var(--workspace-topbar-height)]! min-h-[var(--workspace-topbar-height)]! max-h-[var(--workspace-topbar-height)]! shrink-0 items-center gap-3 pl-(--workspace-gutter-start) pr-(--workspace-gutter-end) [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left,padding-right] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
 -        electron && "drag-region",
 -        reserveNativeControls && "wco:pr-(--workspace-native-controls-inset)",
 +        (electron || overlay) && "drag-region",
-+        (reserveNativeControls || overlay) && "wco:pr-(--workspace-native-controls-inset)",
++        (reserveNativeControls ?? (electron || overlay)) &&
++          "wco:pr-(--workspace-native-controls-inset)",
          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-         className,
-       )}
+@@ -27 +30,6 @@ export function WorkspacePageHeader({
+ }
++
++export function WorkspaceCaption({ electron }: { electron: boolean }) {
++  const overlay = useNativeTitlebarHeight() > 0;
++  return electron || overlay ? <WorkspacePageHeader electron={electron} /> : null;
++}
+diff --git a/apps/web/src/components/onboarding/WelcomePage.tsx b/apps/web/src/components/onboarding/WelcomePage.tsx
+index 6d54b35156..ea5066304a 100644
+--- a/apps/web/src/components/onboarding/WelcomePage.tsx
++++ b/apps/web/src/components/onboarding/WelcomePage.tsx
+@@ -133,3 +133,3 @@ import { SidebarInset } from "../ui/sidebar";
+ import { toastManager } from "../ui/toast";
+-import { WorkspacePageHeader } from "../WorkspacePageHeader";
++import { WorkspaceCaption } from "../WorkspacePageHeader";
+ import { cn } from "../../lib/utils";
+@@ -331,3 +331,3 @@ export function WelcomePage({
+         {/* The desktop window only moves where CSS opts in, so keep a titlebar strip. */}
+-        {isElectron ? <WorkspacePageHeader electron /> : null}
++        <WorkspaceCaption electron={isElectron} />
+         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
+diff --git a/apps/web/src/components/promptLinks/NewThreadLinkView.tsx b/apps/web/src/components/promptLinks/NewThreadLinkView.tsx
+index 794537d5cc..72bc96e54c 100644
+--- a/apps/web/src/components/promptLinks/NewThreadLinkView.tsx
++++ b/apps/web/src/components/promptLinks/NewThreadLinkView.tsx
+@@ -58,3 +58,3 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
+ import { suggestAppAccessForRemote } from "../sourceControlAppAccessToast";
+-import { WorkspacePageHeader } from "../WorkspacePageHeader";
++import { WorkspaceCaption } from "../WorkspacePageHeader";
+ import { placeLinkedPrompt, warnAboutHiddenCharacters } from "./linkedPrompt";
+@@ -471,3 +471,3 @@ function LinkPage({
+     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+-      {isElectron ? <WorkspacePageHeader electron /> : null}
++      <WorkspaceCaption electron={isElectron} />
+       <Empty className="flex-1">
+diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.index.tsx
+index c89141730a..d6cd84f965 100644
+--- a/apps/web/src/routes/_chat.index.tsx
++++ b/apps/web/src/routes/_chat.index.tsx
+@@ -15,3 +15,3 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
+ import { SidebarInset } from "../components/ui/sidebar";
+-import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
++import { WorkspaceCaption } from "../components/WorkspacePageHeader";
+ import { pickHomeProject } from "../homeDraft";
+@@ -128,3 +128,3 @@ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
+     >
+-      {isElectron ? <WorkspacePageHeader electron /> : null}
++      <WorkspaceCaption electron={isElectron} />
+       <Empty className="flex-1">

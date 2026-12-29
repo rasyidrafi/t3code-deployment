@@ -1,0 +1,1077 @@
+diff --git a/apps/server/src/keybindings.test.ts b/apps/server/src/keybindings.test.ts
+index f63abe165f..2b7755f965 100644
+--- a/apps/server/src/keybindings.test.ts
++++ b/apps/server/src/keybindings.test.ts
+@@ -459,6 +459,25 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
+     }).pipe(Effect.provide(layerKeybindings())),
+   );
+
++  it.effect("persists shared shortcut prefixes without replacing the standalone command", () =>
++    Effect.gen(function* () {
++      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
++      const keybindings = yield* Keybindings.Keybindings;
++      const palette = { key: "mod+k", command: "commandPalette.toggle" } as const;
++      const sequence = { key: "mod+k backspace", command: "thread.settle" } as const;
++      yield* writeKeybindingsConfig(keybindingsConfigPath, [palette]);
++      const saved = yield* keybindings.upsertKeybindingRule(sequence);
++      assert.isTrue(
++        saved.keybindings.some(
++          (rule) => rule.shortcut.prefix?.key === "k" && rule.shortcut.key === "backspace",
++        ),
++      );
++      const stored = yield* readKeybindingsConfig(keybindingsConfigPath);
++      assert.deepInclude(stored, palette);
++      assert.deepInclude(stored, sequence);
++    }).pipe(Effect.provide(layerKeybindings())),
++  );
++
+   it.effect("preserves sibling shortcuts when editing an inherited shortcut", () =>
+     Effect.gen(function* () {
+       const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+diff --git a/apps/server/src/keybindings.ts b/apps/server/src/keybindings.ts
+index a17b176643..dd8bfd112c 100644
+--- a/apps/server/src/keybindings.ts
++++ b/apps/server/src/keybindings.ts
+@@ -204,7 +204,10 @@ function encodeShortcut(shortcut: KeybindingShortcut): string | null {
+   if (!shortcut.key) return null;
+   if (shortcut.key !== "+" && shortcut.key.includes("+")) return null;
+   const key = shortcut.key === " " ? "space" : shortcut.key;
+-  return [...modifiers, key].join("+");
++  const stroke = [...modifiers, key].join("+");
++  if (!shortcut.prefix) return stroke;
++  const prefix = encodeShortcut(shortcut.prefix);
++  return prefix ? `${prefix} ${stroke}` : null;
+ }
+
+ function encodeWhenAst(node: KeybindingWhenNode): string {
+diff --git a/apps/web/src/components/ThreadPopoutHost.tsx b/apps/web/src/components/ThreadPopoutHost.tsx
+index 4177fd2ffb..41ecda9121 100644
+--- a/apps/web/src/components/ThreadPopoutHost.tsx
++++ b/apps/web/src/components/ThreadPopoutHost.tsx
+@@ -16,6 +16,7 @@ import { usePanelAnimationSettings } from "../panelAnimations";
+ import type { AppRouter } from "../router";
+ import {
+   type CommandHandlers,
++  type CommandScopeOptions,
+   registerCommands,
+   runMainWindowCommand,
+ } from "../shortcuts/dispatcher";
+@@ -74,6 +75,7 @@ const MAIN_WINDOW_COMMANDS = [
+   "chat.new",
+   "chat.newLocal",
+   "chat.newWithoutProject",
++  "settings.open",
+   "usage.open",
+ ] as const satisfies ReadonlyArray<KeybindingCommand>;
+
+@@ -81,7 +83,10 @@ const MAIN_WINDOW_COMMANDS = [
+  * A pop-out window's own keys and focus: moving between its areas, and the app-wide commands,
+  * which run in the main window. The chat registers its thread's commands itself.
+  */
+-function startPopoutWindow(view: Window): () => void {
++export function startPopoutWindow(
++  view: Window,
++  options: Pick<CommandScopeOptions, "keybindings"> = {},
++): () => void {
+   const commands: CommandHandlers = {};
+   for (const command of MAIN_WINDOW_COMMANDS) {
+     commands[command] = (event) => {
+@@ -104,7 +109,7 @@ function startPopoutWindow(view: Window): () => void {
+   };
+   const stops = [
+     startWorkspaceFocusIn(view.document),
+-    registerCommands(commands, { view }),
++    registerCommands(commands, { view, ...options }),
+     // Capture phase, so the key also leaves widgets that swallow keys, such as the terminal.
+     registerCommands(
+       { "workspace.focusNext": moveFocus(1), "workspace.focusPrevious": moveFocus(-1) },
+diff --git a/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx b/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
+index a4e8dac1ea..42d8388004 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
++++ b/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
+@@ -16,7 +16,9 @@ import { isEditableFocused } from "~/lib/editableFocus";
+ import { isElementOfAnyWindow, OwnerWindowContext } from "~/lib/ownerWindow";
+ import { isPreviewFocused } from "~/lib/previewFocus";
+ import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+-import { render } from "../../../test/render";
++import { fakeTimers, render } from "../../../test/render";
++import { registerCommands } from "../../shortcuts/dispatcher";
++import { useCommandPalettePopupMount } from "../../commandPaletteStore";
+ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+ import type { BranchToolbarHandle } from "../BranchToolbar";
+ import type { ChatComposerHandle } from "./ChatComposer";
+@@ -75,6 +77,9 @@ const stopBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+ // later registers after it. Tests mount the chat first and add the launcher by rerendering.
+ function Chat(props: {
+   disabled?: boolean;
++  bindings?: ResolvedKeybindingsConfig;
++  settled?: string[];
++  terminalFocus?: boolean;
+   composerKeys: string[];
+   launcher?: { keys: string; received: string[] };
+   finds?: string[];
+@@ -90,7 +95,7 @@ function Chat(props: {
+ }) {
+   useChatShortcuts({
+     enabled: !props.disabled,
+-    keybindings: [
++    keybindings: props.bindings ?? [
+       ...stopBindings,
+       ctrl("f", "chat.find"),
+       ctrl("m", "modelPicker.toggle", true),
+@@ -111,6 +116,7 @@ function Chat(props: {
+         (target.tagName === "TEXTAREA" || target.classList.contains("ProseMirror"));
+       return {
+         ...shortcutContext,
++        terminalFocus: props.terminalFocus ?? false,
+         previewFocus: props.previewFocus ?? shortcutContext.previewFocus,
+         editableFocus: isEditableFocused(target),
+         composerFocus: composer,
+@@ -133,6 +139,7 @@ function Chat(props: {
+     branchToolbarRef: { current: null },
+     closeThreadFind: () => void props.findCloses?.push("main"),
+     commands: {
++      "thread.settle": () => void props.settled?.push("settle"),
+       "chat.find": () => void props.finds?.push("main"),
+       "thread.copyReference": () => void props.copied?.push("main"),
+       "thread.stop": () => void props.stops?.push("main"),
+@@ -715,3 +722,89 @@ it("does not type an IME processing key into the composer before composition sta
+   expect(key.defaultPrevented).toBe(false);
+   expect(composerKeys).toEqual([]);
+ });
++
++function OpenPalette() {
++  useCommandPalettePopupMount();
++  return null;
++}
++
++it.each(["Linux", "MacIntel"])(
++  "reserves a shared prefix only for active chat commands on %s",
++  async (platform) => {
++    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
++    const bindings = compileResolvedKeybindingsConfig([
++      { key: "mod+k", command: "commandPalette.toggle" },
++      { key: "mod+k backspace", command: "thread.settle", when: "composerFocus && !terminalFocus" },
++      { key: "mod+k ctrl+esc", command: "thread.settle", when: "composerFocus && !terminalFocus" },
++      { key: "mod+shift+m", command: "modelPicker.toggle" },
++    ]);
++    const palette = vi.fn();
++    using stack = new DisposableStack();
++    stack.defer(
++      registerCommands({ "commandPalette.toggle": palette }, { keybindings: () => bindings }),
++    );
++    const settled: string[] = [];
++    const toggles: string[] = [];
++    const chat = (disabled = false, terminalFocus = false) => (
++      <>
++        <Chat
++          disabled={disabled}
++          terminalFocus={terminalFocus}
++          bindings={bindings}
++          settled={settled}
++          toggles={toggles}
++          composerKeys={[]}
++        />
++        <textarea />
++        <button>Other</button>
++      </>
++    );
++    await using screen = await render(chat(), options);
++    const field = screen.getByRole("textbox").element() as HTMLTextAreaElement;
++    const mod = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
++    const press = (key: string, modifiers: KeyboardEventInit = {}) =>
++      field.dispatchEvent(
++        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }),
++      );
++    field.focus();
++    press("m", { ...mod, shiftKey: true });
++    expect(toggles).toEqual(["main"]);
++    {
++      using _timers = fakeTimers();
++      press("k", mod);
++      vi.advanceTimersByTime(799);
++      expect(palette).not.toHaveBeenCalled();
++      expect(press("Backspace")).toBe(false);
++      expect(settled).toEqual(["settle"]);
++      press("k", mod);
++      press("Escape", { ctrlKey: true });
++      expect(settled).toHaveLength(2);
++      press("k", mod);
++      (screen.getByRole("button").element() as HTMLElement).focus();
++      vi.advanceTimersByTime(800);
++      expect(palette).not.toHaveBeenCalled();
++      field.focus();
++      press("k", mod);
++      vi.advanceTimersByTime(800);
++      expect(palette).toHaveBeenCalledTimes(1);
++    }
++    await screen.rerender(chat(true));
++    press("k", mod);
++    expect(palette).toHaveBeenCalledTimes(2);
++    await screen.rerender(chat(false, true));
++    press("k", mod);
++    expect(palette).toHaveBeenCalledTimes(3);
++    await screen.rerender(
++      <>
++        {chat()}
++        <OpenPalette />
++      </>,
++    );
++    const active = screen.getByRole("textbox").element() as HTMLTextAreaElement;
++    active.focus();
++    active.dispatchEvent(
++      new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true, ...mod }),
++    );
++    expect(palette).toHaveBeenCalledTimes(4);
++  },
++);
+diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
+index 667adabc93..ea6b5d4c44 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.ts
++++ b/apps/web/src/components/chat/useChatShortcuts.ts
+@@ -5,6 +5,7 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
+ import {
+   findStepFromShortcut,
+   isUseSelectionForFindShortcut,
++  isSequenceCompletion,
+   resolveChatShortcutCommand,
+   resolveShortcutCommand,
+   type ShortcutMatchContext,
+@@ -18,6 +19,7 @@ import {
+ } from "../../lib/terminalCloseShortcut";
+ import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/terminalFocus";
+ import type { ComposerHandleRef } from "../../composerHandleContext";
++import { registerChatSequenceScope } from "../../shortcuts/dispatcher";
+ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
+ import type { BranchToolbarHandle } from "../BranchToolbar";
+ import { setThreadFindSelection } from "./threadFindStore";
+@@ -121,6 +123,7 @@ function selectedThreadFindQuery(doc: Document, threadKey: string): string {
+
+ interface ChatShortcutsInput {
+   readonly enabled: boolean;
++  readonly canSettleShortcut?: (event: KeyboardEvent) => boolean;
+   /**
+    * A side chat inside another chat handles its pane's find and queue, composer chords, and
+    * the popups it portals out via a capture listener on `window`, while keeping Escape find
+@@ -234,7 +237,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       return cachedShortcutContext;
+     };
+
+-    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
++    if (!inSideChatPane && !isSequenceCompletion(event) && shouldTypeToFocusComposer(event)) {
+       const shortcutContext = getShortcutContext();
+       const claimsCiteSelection =
+         (event.view?.document ?? document).querySelector(
+@@ -345,6 +348,39 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     event.preventDefault();
+     event.stopPropagation();
+   });
++  const sequenceBindings = useEffectEvent(() => input.keybindings);
++  const sequenceContext = useEffectEvent((event: KeyboardEvent) =>
++    input.getShortcutContext(event.target),
++  );
++  const acceptsSequence = useEffectEvent((command: KeybindingCommand, event: KeyboardEvent) => {
++    if (
++      !input.enabled ||
++      isCommandPaletteOpen(view) ||
++      isRightPanelShortcutBlockedByContextMenu(command)
++    )
++      return false;
++    const owner = sideChatOwnerFor(event.target);
++    if (embedded) {
++      if (
++        !owner ||
++        !composerElement ||
++        !owner.contains(composerElement) ||
++        !isSideChatCommandTarget(event.target)
++      )
++        return false;
++      return SIDE_CHAT_OWN_COMMANDS.has(command)
++        ? !!input.commands[command]
++        : COMPOSER_SHORTCUT_COMMANDS.has(command);
++    }
++    if (owner && !SIDE_CHAT_PANE_COMMANDS.has(command)) return false;
++    if (command === "thread.settle" && input.canSettleShortcut && !input.canSettleShortcut(event))
++      return false;
++    return (
++      !!input.commands[command] ||
++      COMPOSER_SHORTCUT_COMMANDS.has(command) ||
++      !!input.fallback(command)
++    );
++  });
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble find-dismissal listeners
+   useEffect(() => {
+     const pane = embedded
+@@ -368,9 +404,16 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     const onKeyDownCapture = (event: KeyboardEvent) =>
+       pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
+     const onKeyDown = (event: KeyboardEvent) => handleEscape(event);
++    const unregisterSequence = registerChatSequenceScope({
++      view: paneWindow,
++      keybindings: sequenceBindings,
++      context: sequenceContext,
++      accepts: acceptsSequence,
++    });
+     paneWindow.addEventListener("keydown", onKeyDownCapture, true);
+     target.addEventListener("keydown", onKeyDown);
+     return () => {
++      unregisterSequence();
+       paneWindow.removeEventListener("keydown", onKeyDownCapture, true);
+       target.removeEventListener("keydown", onKeyDown);
+       if (pane) {
+diff --git a/apps/web/src/components/chat/useThreadLifecycle.tsx b/apps/web/src/components/chat/useThreadLifecycle.tsx
+index 87d6130307..048d6522d7 100644
+--- a/apps/web/src/components/chat/useThreadLifecycle.tsx
++++ b/apps/web/src/components/chat/useThreadLifecycle.tsx
+@@ -756,6 +756,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
+         }),
+       );
+     };
++  const canSettleShortcut = (event: KeyboardEvent) =>
++    Boolean(
++      activeThreadShell &&
++      activeThreadRef &&
++      serverConfigLoaded &&
++      !eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) &&
++      threadTriagePermitted(environmentId),
++    );
+   const shortcuts = {
+     "thread.toggleRead": ({ event }) => {
+       if (
+@@ -790,9 +798,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
+       }
+     },
+     "thread.settle": ({ event }) => {
+-      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+-        return false;
+-      if (!threadTriagePermitted(environmentId)) return false;
++      if (!canSettleShortcut(event)) return false;
+       // A held key would toggle back on every repeat; act on the first press only.
+       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+       if (activeThreadSettled) {
+@@ -855,6 +861,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
+   } satisfies ChatShortcutCommands;
+   return {
+     shortcuts,
++    canSettleShortcut,
+     acknowledgeActiveThreadWoke,
+     activeBranchMismatchKey,
+     // A Stop that went unanswered needs the user; one in progress is the thread's work.
+diff --git a/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx b/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
+index 13a96d2aec..c9b9663bb7 100644
+--- a/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
+@@ -46,6 +46,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
+ }));
+ // Mounting every default row takes seconds on a loaded CI runner and timed these tests out.
+ const shownCommands = new Set([
++  "commandPalette.toggle",
+   "sidebar.toggle",
+   "composer.sendBackground",
+   "chat.citeSelection",
+@@ -160,3 +161,23 @@ it("re-enables Save when a When editor closes on an expression it could not pars
+   await expect.element(expression).toHaveValue("terminalFocus");
+   await expect.element(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+ });
++
++it("records a modified prefix followed by a separate Backspace", async () => {
++  const mutate = vi.fn(async () => ({ _tag: "Success", value: [] }));
++  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
++  await vi.mocked(atomCommands.useAtomCommand).withImplementation(
++    () => mutate as never,
++    async () => {
++      await using screen = await render(<KeybindingsSettingsPanel />);
++      await screen
++        .getByRole("button", { name: /Edit shortcut for Command Palette: Toggle/ })
++        .click();
++      await userEvent.keyboard("{Control>}k{/Control}{Backspace}");
++      await screen.getByRole("button", { name: "Save" }).click();
++      expect(mutate).toHaveBeenLastCalledWith({
++        environmentId: "env",
++        input: expect.objectContaining({ key: "mod+k backspace" }),
++      });
++    },
++  );
++});
+diff --git a/apps/web/src/components/settings/KeybindingsSettings.logic.ts b/apps/web/src/components/settings/KeybindingsSettings.logic.ts
+index 54efe73f4d..0df042f0cd 100644
+--- a/apps/web/src/components/settings/KeybindingsSettings.logic.ts
++++ b/apps/web/src/components/settings/KeybindingsSettings.logic.ts
+@@ -108,7 +108,8 @@ function shortcutToKeybindingParts(shortcut: KeybindingShortcut): ReadonlyArray<
+ }
+
+ export function shortcutToKeybindingInput(shortcut: KeybindingShortcut): string {
+-  return shortcutToKeybindingParts(shortcut).join("+");
++  const stroke = shortcutToKeybindingParts(shortcut).join("+");
++  return shortcut.prefix ? `${shortcutToKeybindingInput(shortcut.prefix)} ${stroke}` : stroke;
+ }
+
+ export function whenAstToExpression(node: KeybindingWhenNode | undefined): string {
+@@ -275,6 +276,7 @@ const KEYBINDING_GROUPS = [
+       "navigation",
+       "sidebar",
+       "rightPanel",
++      "settings",
+       "commandPalette",
+       "filePicker",
+       "projectSearch",
+@@ -597,6 +599,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
+   "preview.zoomIn": msg("Preview: Zoom In"),
+   "preview.zoomOut": msg("Preview: Zoom Out"),
+   "preview.resetZoom": msg("Preview: Reset Zoom"),
++  "settings.open": msg("Settings: Open"),
+   "commandPalette.toggle": msg("Command Palette: Toggle"),
+   "filePicker.toggle": msg("File Picker: Toggle"),
+   "projectSearch.toggle": msg("Project Search: Toggle"),
+diff --git a/apps/web/src/components/settings/KeybindingsSettings.tsx b/apps/web/src/components/settings/KeybindingsSettings.tsx
+index a23471053e..5e0ceed06d 100644
+--- a/apps/web/src/components/settings/KeybindingsSettings.tsx
++++ b/apps/web/src/components/settings/KeybindingsSettings.tsx
+@@ -47,7 +47,11 @@ import {
+
+ import { isElectron } from "../../env";
+ import { useOpenInPreferredEditor } from "../../editorPreferences";
+-import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
++import {
++  formatShortcutKeyParts,
++  formatShortcutLabel,
++  SEQUENCE_TIMEOUT_MS,
++} from "../../keybindings";
+ import { cn } from "../../lib/utils";
+ import { serverEnvironment } from "../../state/server";
+ import { useSettingsScope } from "./SettingsScopeContext";
+@@ -108,6 +112,18 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ import { useAtomCommand } from "../../state/use-atom-command";
+
++function useStrokeRecorder() {
++  const previous = useRef<{ key: string; time: number } | null>(null);
++  return (event: KeyboardEvent<HTMLInputElement>, key: string, restarting: boolean) => {
++    const first = restarting ? null : previous.current;
++    previous.current = null;
++    if (first && event.timeStamp - first.time < SEQUENCE_TIMEOUT_MS) return `${first.key} ${key}`;
++    if (event.ctrlKey || event.metaKey || event.altKey)
++      previous.current = { key, time: event.timeStamp };
++    return key;
++  };
++}
++
+ function KeybindingPill({ shortcut }: { shortcut: KeybindingShortcut }) {
+   const parts = formatShortcutKeyParts(shortcut);
+   return (
+@@ -806,6 +822,7 @@ function useKeybindingRowEditor({
+     });
+   };
+
++  const recordStroke = useStrokeRecorder();
+   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
+     if (event.key === "Tab" && !isRecording) return;
+     event.preventDefault();
+@@ -830,8 +847,9 @@ function useKeybindingRowEditor({
+     const next = keybindingFromKeyboardEvent(event.nativeEvent, navigator.platform, {
+       layoutCharacter: true,
+     });
+-    if (!next) return;
+-    setKeyDraft(next, { isRecording: false });
++    if (!next || event.repeat) return;
++    const recorded = recordStroke(event, next, isRecording);
++    setKeyDraft(recorded, { isRecording: false });
+   };
+
+   return {
+@@ -891,7 +909,8 @@ function KeybindingKeyControl({
+   } = editor;
+   const gt = useGT();
+   const m = useMessages();
+-  const showPill = !isRecording && !isDirty;
++  const [captureFocused, setCaptureFocused] = useState(false);
++  const showPill = !isRecording && !isDirty && !captureFocused;
+
+   return (
+     <>
+@@ -938,8 +957,14 @@ function KeybindingKeyControl({
+           size="sm"
+           font="mono"
+           className="w-44"
+-          onFocus={() => setDraft({ isRecording: true })}
+-          onBlur={() => setDraft({ isRecording: false })}
++          onFocus={() => {
++            setCaptureFocused(true);
++            setDraft({ isRecording: true });
++          }}
++          onBlur={() => {
++            setCaptureFocused(false);
++            setDraft({ isRecording: false });
++          }}
+           onChange={(event) => setKeyDraft(event.currentTarget.value)}
+           onKeyDown={captureKeybinding}
+         />
+@@ -1195,6 +1220,7 @@ function useNewKeybindingDraft({
+     });
+   };
+
++  const recordStroke = useStrokeRecorder();
+   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
+     if (event.key === "Tab" && !isRecording) return;
+     event.preventDefault();
+@@ -1208,8 +1234,8 @@ function useNewKeybindingDraft({
+     const next = keybindingFromKeyboardEvent(event.nativeEvent, navigator.platform, {
+       layoutCharacter: true,
+     });
+-    if (!next) return;
+-    setDraft({ keyDraft: next, isRecording: false });
++    if (!next || event.repeat) return;
++    setDraft({ keyDraft: recordStroke(event, next, isRecording), isRecording: false });
+   };
+
+   return {
+diff --git a/apps/web/src/keybindings.ts b/apps/web/src/keybindings.ts
+index 2919866890..d6e5258896 100644
+--- a/apps/web/src/keybindings.ts
++++ b/apps/web/src/keybindings.ts
+@@ -130,6 +130,7 @@ export function shortcutConflictKey(
+   const metaKey = shortcut.metaKey || (shortcut.modKey && useMetaForMod);
+   const ctrlKey = shortcut.ctrlKey || (shortcut.modKey && !useMetaForMod);
+   return [
++    ...(shortcut.prefix ? [shortcutConflictKey(shortcut.prefix, platform)] : []),
+     shortcut.key,
+     metaKey ? "meta" : "",
+     ctrlKey ? "ctrl" : "",
+@@ -217,6 +218,29 @@ function matchesCommandShortcut(
+   );
+ }
+
++export const SEQUENCE_TIMEOUT_MS = 800;
++// The same native event passes through several scopes. Advance only once, in window capture.
++const sequenceStarts = new WeakMap<
++  ShortcutEventLike,
++  ReturnType<typeof createKeybindingShortcutMatcher>
++>();
++export function isSequenceCompletion(event: ShortcutEventLike) {
++  return sequenceStarts.has(event);
++}
++export function matchSequenceEnd(
++  first: ShortcutEventLike,
++  event: ShortcutEventLike,
++  available: () => boolean,
++) {
++  sequenceStarts.set(
++    event,
++    createKeybindingShortcutMatcher(first, navigator.platform, getKeyboardLayoutMap()),
++  );
++  if (available()) return true;
++  sequenceStarts.delete(event);
++  return false;
++}
++
+ export function resolveShortcutCommand(
+   event: ShortcutEventLike,
+   keybindings: ResolvedKeybindingsConfig,
+@@ -282,7 +306,9 @@ function matchShortcutCommand(
+     return key === typedSymbol ? 2 : key === bracketKey ? 1 : 0;
+   };
+   candidates.sort((left, right) => typedRank(right) - typedRank(left) || right - left);
++  const first = sequenceStarts.get(event);
+   const matchesKey = (binding: ResolvedKeybindingRule) => {
++    if (binding.shortcut.prefix ? !first?.matches(binding.shortcut.prefix) : first) return false;
+     const modifierShortcut = resolveShortcutForComposerModifier(binding, true);
+     return (
+       matchesEvent(binding.shortcut) ||
+@@ -375,7 +401,9 @@ export function formatShortcutKeyParts(
+   const showAlt = shortcut.altKey;
+   const showShift = shortcut.shiftKey;
+   const showMeta = shortcut.metaKey || (shortcut.modKey && useMetaForMod);
+-  const parts: string[] = [];
++  const parts: string[] = shortcut.prefix
++    ? [...formatShortcutKeyParts(shortcut.prefix, platform), "→"]
++    : [];
+   if (showCtrl) parts.push(useMetaForMod ? "\u2303" : "Ctrl");
+   if (showAlt) parts.push(useMetaForMod ? "\u2325" : "Alt");
+   if (showShift) parts.push(useMetaForMod ? "\u21e7" : "Shift");
+@@ -389,7 +417,7 @@ export function formatShortcutLabel(
+   platform = navigator.platform,
+ ): string {
+   const parts = formatShortcutKeyParts(shortcut, platform);
+-  return isMacPlatform(platform) ? parts.join("") : parts.join("+");
++  return isMacPlatform(platform) ? parts.join("") : parts.join("+").replace("+→+", " → ");
+ }
+
+ const PLATFORM_WHEN_IDENTIFIERS = new Set(["isMac", "isDesktop", "isWeb"]);
+diff --git a/apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx b/apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx
+index 90161ba9c3..27b51c5e62 100644
+--- a/apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx
++++ b/apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx
+@@ -5,6 +5,7 @@ import { userEvent } from "vite-plus/test/browser";
+ import { render } from "../../test/render";
+ import { useCommandPaletteMount, useCommandPaletteStore } from "../commandPaletteStore";
+ import { useThemeEditorStore } from "../components/settings/themeEditorStore";
++import { startPopoutWindow } from "../components/ThreadPopoutHost";
+ import { installCommandPaletteCommands } from "./commandPaletteCommands";
+
+ const keybindings = compileResolvedKeybindingsConfig([
+@@ -51,3 +52,47 @@ describe("command palette shortcuts", () => {
+     expect(useCommandPaletteStore.getState().open).toBe(false);
+   });
+ });
++
++it.each([
++  ["Linux", "Control"],
++  ["MacIntel", "Meta"],
++])("opens Settings when explicitly assigned mod+comma on %s", async (platform, modifier) => {
++  setup();
++  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
++  await using screen = await render(<MountedPalette />, { router: "/" });
++  const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
++  using commands = new DisposableStack();
++  commands.defer(
++    installCommandPaletteCommands(screen.router!, {
++      keybindings: () =>
++        compileResolvedKeybindingsConfig([{ key: "mod+,", command: "settings.open" }]),
++    }),
++  );
++  await userEvent.keyboard(`{${modifier}>},{/${modifier}}`);
++  expect(navigate).toHaveBeenCalledWith({ to: "/settings" });
++});
++
++it("forwards Settings from a thread pop-out to the main router", async () => {
++  setup();
++  await using screen = await render(<MountedPalette />, { router: "/" });
++  const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
++  using commands = new DisposableStack();
++  const frame = document.body.appendChild(document.createElement("iframe"));
++  commands.defer(() => frame.remove());
++  const popout = frame.contentWindow as Window & typeof globalThis;
++  const options = {
++    keybindings: () =>
++      compileResolvedKeybindingsConfig([{ key: "ctrl+,", command: "settings.open" }]),
++  };
++  commands.defer(installCommandPaletteCommands(screen.router!, options));
++  commands.defer(startPopoutWindow(popout, options));
++  popout.document.body.dispatchEvent(
++    new popout.KeyboardEvent("keydown", {
++      key: ",",
++      ctrlKey: true,
++      bubbles: true,
++      cancelable: true,
++    }),
++  );
++  expect(navigate).toHaveBeenCalledWith({ to: "/settings" });
++});
+diff --git a/apps/web/src/shortcuts/commandPaletteCommands.ts b/apps/web/src/shortcuts/commandPaletteCommands.ts
+index 6db765ba62..4e228403b0 100644
+--- a/apps/web/src/shortcuts/commandPaletteCommands.ts
++++ b/apps/web/src/shortcuts/commandPaletteCommands.ts
+@@ -107,6 +107,12 @@ export function installCommandPaletteCommands(
+         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
+         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
+       },
++      "settings.open": (event) => {
++        consume(event);
++        if (event.repeat) return;
++        dispatchCommandPalette({ _tag: "SetOpen", open: false });
++        void router.navigate({ to: "/settings" });
++      },
+       "usage.open": (event) => {
+         consume(event);
+         if (event.repeat) return;
+diff --git a/apps/web/src/shortcuts/dispatcher.browser.test.ts b/apps/web/src/shortcuts/dispatcher.browser.test.ts
+index dbae7ccf34..f165a5bd48 100644
+--- a/apps/web/src/shortcuts/dispatcher.browser.test.ts
++++ b/apps/web/src/shortcuts/dispatcher.browser.test.ts
+@@ -1,5 +1,7 @@
+ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
++import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+ import { describe, expect, it, vi } from "vite-plus/test";
++import { fakeTimers } from "../../test/render";
+
+ import {
+   dispatchMenuAction,
+@@ -188,3 +190,54 @@ describe("command dispatcher", () => {
+     expect(older).toHaveBeenCalledOnce();
+   });
+ });
++
++it("defers a shared prefix, matches a released modifier, and cancels on unrelated keys", () => {
++  let rules = compileResolvedKeybindingsConfig([
++    { key: "ctrl+k", command: "commandPalette.toggle" },
++    { key: "ctrl+k backspace", command: "thread.settle" },
++  ]);
++  const palette = vi.fn();
++  const settle = vi.fn();
++  using stack = new DisposableStack();
++  using _timers = fakeTimers();
++  stack.defer(
++    registerCommands(
++      { "commandPalette.toggle": palette, "thread.settle": settle },
++      { keybindings: () => rules },
++    ),
++  );
++  const stroke = (key: string, ctrlKey = false) =>
++    document.body.dispatchEvent(
++      new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }),
++    );
++  const prefix = () => stroke("k", true);
++  stroke("Backspace");
++  expect(settle).not.toHaveBeenCalled();
++  expect(prefix()).toBe(false);
++  vi.advanceTimersByTime(350);
++  expect(palette).not.toHaveBeenCalled();
++  stroke("Backspace");
++  expect(settle).toHaveBeenCalledTimes(1);
++  prefix();
++  stroke("x");
++  stroke("Backspace");
++  prefix();
++  stroke("Escape");
++  vi.advanceTimersByTime(2000);
++  expect(palette).not.toHaveBeenCalled();
++  prefix();
++  vi.advanceTimersByTime(800);
++  expect(palette).toHaveBeenCalledTimes(1);
++  stroke("Backspace");
++  expect(settle).toHaveBeenCalledTimes(1);
++  const standalone = { key: "ctrl+k", command: "commandPalette.toggle" } as const;
++  rules = compileResolvedKeybindingsConfig([standalone]);
++  prefix();
++  expect(palette).toHaveBeenCalledTimes(2);
++  rules = compileResolvedKeybindingsConfig([
++    standalone,
++    { key: "ctrl+k backspace", command: "thread.settle", when: "false" },
++  ]);
++  prefix();
++  expect(palette).toHaveBeenCalledTimes(3);
++});
+diff --git a/apps/web/src/shortcuts/dispatcher.ts b/apps/web/src/shortcuts/dispatcher.ts
+index 8ecd827617..e054e1f1d0 100644
+--- a/apps/web/src/shortcuts/dispatcher.ts
++++ b/apps/web/src/shortcuts/dispatcher.ts
+@@ -1,6 +1,11 @@
+ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+
+-import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
++import {
++  matchSequenceEnd,
++  resolveShortcutCommand,
++  SEQUENCE_TIMEOUT_MS,
++  type ShortcutMatchContext,
++} from "../keybindings";
+ import { isEditableFocused } from "../lib/editableFocus";
+ import { eventDocument } from "../lib/ownerWindow";
+ import { isPreviewFocused } from "../lib/previewFocus";
+@@ -124,6 +129,132 @@ function runScopes(scopes: readonly CommandScope[], event: KeyboardEvent, view:
+   return false;
+ }
+
++// Chat handles keys in its own capture listener. Expose the same live handlers and
++// focus context here so an unavailable command never reserves a shared prefix.
++interface ChatSequenceScope {
++  view: Window;
++  keybindings: () => ResolvedKeybindingsConfig;
++  context: (event: KeyboardEvent) => Partial<ShortcutMatchContext>;
++  accepts: (command: KeybindingCommand, event: KeyboardEvent) => boolean;
++}
++const chatScopes = new Set<ChatSequenceScope>();
++export function registerChatSequenceScope(scope: ChatSequenceScope) {
++  ensureKeydownListener(scope.view);
++  chatScopes.add(scope);
++  return () => chatScopes.delete(scope);
++}
++const prefixCache = new WeakMap<ResolvedKeybindingsConfig, readonly ResolvedKeybindingsConfig[]>();
++function prefixRules(bindings: ResolvedKeybindingsConfig) {
++  let rules = prefixCache.get(bindings);
++  if (!rules) {
++    rules = bindings.flatMap((rule) =>
++      rule.shortcut.prefix ? [[{ ...rule, shortcut: rule.shortcut.prefix }]] : [],
++    );
++    prefixCache.set(bindings, rules);
++  }
++  return rules;
++}
++function available(view: Window, event: KeyboardEvent, prefix = false) {
++  const matches = (
++    bindings: ResolvedKeybindingsConfig,
++    accepts: (command: KeybindingCommand) => boolean,
++    readContext: () => Partial<ShortcutMatchContext>,
++  ) => {
++    // Test each prefix independently: two commands may share it in different scopes.
++    if (prefix)
++      return prefixRules(bindings).some((rules) => {
++        const command = resolveShortcutCommand(event, rules, { readContext });
++        return command !== null && accepts(command);
++      });
++    const command = resolveShortcutCommand(event, bindings, { readContext, matchCommand: accepts });
++    return command !== null && accepts(command);
++  };
++  for (const scope of chatScopes) {
++    if (
++      scope.view === view &&
++      matches(
++        scope.keybindings(),
++        (command) => scope.accepts(command, event),
++        () => scope.context(event),
++      )
++    )
++      return true;
++  }
++  const primary = appAtomRegistry.get(primaryServerKeybindingsAtom);
++  return [captureScopes, globalScopes].some((scopes) =>
++    scopes.some(
++      ({ options, commands }) =>
++        (options.view ?? window) === view &&
++        matches(
++          options.keybindings?.() ?? primary,
++          (command) => commands[command] !== undefined && (!options.when || options.when(event)),
++          () => ({ ...readFocusContext(event), ...options.context?.() }),
++        ),
++    ),
++  );
++}
++
++// Keep state local to the window, not to a particular command scope or React render.
++function createSequenceListener(view: Window) {
++  let pending: { event: KeyboardEvent; timer: number } | undefined;
++  const replayed = new WeakSet<KeyboardEvent>();
++  const cancel = () => {
++    if (pending) view.clearTimeout(pending.timer);
++    pending = undefined;
++  };
++  const keydown = (event: KeyboardEvent) => {
++    if (replayed.has(event)) return;
++    if (
++      event.defaultPrevented ||
++      event.isComposing ||
++      event.keyCode === 229 ||
++      isInsideKeybindingCapture(event.target) ||
++      (event.target instanceof Element && event.target.closest('[role="alertdialog"]'))
++    ) {
++      cancel();
++      return;
++    }
++    if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
++    if (!pending && !event.ctrlKey && !event.metaKey && !event.altKey) return;
++    if (pending) {
++      if (event.repeat) {
++        event.preventDefault();
++        event.stopImmediatePropagation();
++        return;
++      }
++      const first = pending.event;
++      cancel();
++      if (
++        event.key === "Escape" &&
++        !event.ctrlKey &&
++        !event.metaKey &&
++        !event.altKey &&
++        !event.shiftKey
++      ) {
++        event.preventDefault();
++        event.stopImmediatePropagation();
++        return;
++      }
++      if (matchSequenceEnd(first, event, () => available(view, event))) return;
++    }
++    if (!available(view, event, true)) return;
++    event.preventDefault();
++    event.stopImmediatePropagation();
++    if (event.repeat) return;
++    const target = event.target;
++    const timer = view.setTimeout(() => {
++      pending = undefined;
++      // A shared standalone binding (e.g. the palette) still works after the grace period.
++      if (!target || !available(view, event)) return;
++      const replay = new KeyboardEvent("keydown", event);
++      replayed.add(replay);
++      target.dispatchEvent(replay);
++    }, SEQUENCE_TIMEOUT_MS);
++    pending = { event, timer };
++  };
++  return { keydown, cancel };
++}
++
+ function dispatchCaptureKeyDown(event: KeyboardEvent, view: Window): void {
+   if (isInsideKeybindingCapture(event.target)) return;
+   runScopes(captureScopes, event, view);
+@@ -142,6 +273,11 @@ function ensureKeydownListener(view: Window | undefined) {
+   const target = view ?? window;
+   if (keydownWindows.has(target)) return;
+   keydownWindows.add(target);
++  const sequence = createSequenceListener(target);
++  target.addEventListener("keydown", sequence.keydown, true);
++  target.addEventListener("blur", sequence.cancel);
++  target.addEventListener("focusin", sequence.cancel, true);
++  target.addEventListener("pointerdown", sequence.cancel, true);
+   target.addEventListener("keydown", (event) => dispatchCaptureKeyDown(event, target), true);
+   target.addEventListener("keydown", (event) => dispatchKeyDown(event, target));
+ }
+diff --git a/packages/contracts/src/keybindings.test.ts b/packages/contracts/src/keybindings.test.ts
+index a29bb6efbb..dc9dba53d9 100644
+--- a/packages/contracts/src/keybindings.test.ts
++++ b/packages/contracts/src/keybindings.test.ts
+@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
+ import * as Schema from "effect/Schema";
+ import * as Effect from "effect/Effect";
+
++import { ForwardCompatibleArray } from "./baseSchemas.ts";
+ import { ResolvedKeybindingsConfig } from "./keybindings.ts";
+
+ const decode = <S extends Schema.Top>(
+@@ -36,3 +37,30 @@ it.effect("drops resolved rules with commands this build does not know", () =>
+     );
+   }),
+ );
++
++const encodeBindings = Schema.encodeEffect(ResolvedKeybindingsConfig);
++
++it.effect("legacy clients drop a two-step shortcut rather than binding its final key", () =>
++  Effect.gen(function* () {
++    const legacy = ForwardCompatibleArray(
++      Schema.Struct({ command: Schema.String, shortcut: Schema.Struct({ key: Schema.String }) }),
++    );
++    const rules = [
++      { command: "commandPalette.toggle", shortcut: { ...shortcut, key: "k" } },
++      {
++        command: "thread.settle",
++        shortcut: {
++          ...shortcut,
++          modKey: false,
++          key: "backspace",
++          prefix: { ...shortcut, key: "k" },
++        },
++      },
++    ] as const;
++    const wire = yield* encodeBindings(rules);
++    assert.deepEqual(yield* decode(ResolvedKeybindingsConfig, wire), rules);
++    assert.deepEqual(yield* decode(legacy, wire), [
++      { command: "commandPalette.toggle", shortcut: { key: "k" } },
++    ]);
++  }),
++);
+diff --git a/packages/contracts/src/keybindings.ts b/packages/contracts/src/keybindings.ts
+index 1b5636653f..6a45802e51 100644
+--- a/packages/contracts/src/keybindings.ts
++++ b/packages/contracts/src/keybindings.ts
+@@ -1,3 +1,4 @@
++import * as SchemaTransformation from "effect/SchemaTransformation";
+ import * as Schema from "effect/Schema";
+ import { ForwardCompatibleArray, TrimmedString } from "./baseSchemas.ts";
+
+@@ -89,6 +90,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
+   "preview.zoomOut",
+   "preview.resetZoom",
+   "preview.find",
++  "settings.open",
+   "commandPalette.toggle",
+   "filePicker.toggle",
+   "projectSearch.toggle",
+@@ -170,7 +172,7 @@ const KeybindingShortcutKey = Schema.String.check(
+   Schema.isMaxLength(MAX_KEYBINDING_VALUE_LENGTH),
+ );
+
+-export const KeybindingShortcut = Schema.Struct({
++const KeybindingStroke = Schema.Struct({
+   key: KeybindingShortcutKey,
+   metaKey: Schema.Boolean,
+   ctrlKey: Schema.Boolean,
+@@ -178,6 +180,25 @@ export const KeybindingShortcut = Schema.Struct({
+   altKey: Schema.Boolean,
+   modKey: Schema.Boolean,
+ });
++const ShortcutValue = Schema.Struct({
++  ...KeybindingStroke.fields,
++  prefix: Schema.optionalKey(KeybindingStroke),
++});
++// Old clients ignore unknown fields, so a sequence must not look like its final stroke.
++// Without a top-level key, legacy ForwardCompatibleArray decoders drop the whole rule.
++export const KeybindingShortcut = Schema.Union([
++  KeybindingStroke,
++  Schema.Struct({ first: KeybindingStroke, second: KeybindingStroke }),
++]).pipe(
++  Schema.decodeTo(
++    ShortcutValue,
++    SchemaTransformation.transform({
++      decode: (wire): typeof ShortcutValue.Type =>
++        "first" in wire ? { ...wire.second, prefix: wire.first } : wire,
++      encode: ({ prefix, ...stroke }) => (prefix ? { first: prefix, second: stroke } : stroke),
++    }),
++  ),
++);
+ export type KeybindingShortcut = typeof KeybindingShortcut.Type;
+
+ export const PreviewForwardedShortcut = Schema.Struct({
+diff --git a/packages/shared/src/keybindings.ts b/packages/shared/src/keybindings.ts
+index 00b5ebb9dd..26dba95782 100644
+--- a/packages/shared/src/keybindings.ts
++++ b/packages/shared/src/keybindings.ts
+@@ -198,6 +198,20 @@ function normalizeKeyToken(token: string): string {
+ }
+
+ export function parseKeybindingShortcut(value: string): KeybindingShortcut | null {
++  // Keep spaces around '+' valid. Require a modified prefix so typing never starts a sequence.
++  const [first, second, extra] = value
++    .trim()
++    .replace(/\s*\+\s*/g, "+")
++    .split(/\s+/);
++  if (!first || extra) return null;
++  const prefix = parseStroke(first);
++  if (!second) return prefix;
++  if (!prefix || !(prefix.ctrlKey || prefix.metaKey || prefix.modKey || prefix.altKey)) return null;
++  const last = parseStroke(second);
++  return last ? { ...last, prefix } : null;
++}
++
++function parseStroke(value: string): KeybindingShortcut | null {
+   const rawTokens = value
+     .toLowerCase()
+     .split("+")
+@@ -487,18 +501,26 @@ function sameWhenAst(
+   }
+ }
+
++function sameStroke(left: KeybindingShortcut | undefined, right: KeybindingShortcut | undefined) {
++  if (!left || !right) return left === right;
++  return (
++    left.key === right.key &&
++    left.metaKey === right.metaKey &&
++    left.ctrlKey === right.ctrlKey &&
++    left.shiftKey === right.shiftKey &&
++    left.altKey === right.altKey &&
++    left.modKey === right.modKey
++  );
++}
++
+ function sameResolvedKeybindingRule(
+   left: ResolvedKeybindingRule,
+   right: ResolvedKeybindingRule,
+ ): boolean {
+   return (
+     left.command === right.command &&
+-    left.shortcut.key === right.shortcut.key &&
+-    left.shortcut.metaKey === right.shortcut.metaKey &&
+-    left.shortcut.ctrlKey === right.shortcut.ctrlKey &&
+-    left.shortcut.shiftKey === right.shortcut.shiftKey &&
+-    left.shortcut.altKey === right.shortcut.altKey &&
+-    left.shortcut.modKey === right.shortcut.modKey &&
++    sameStroke(left.shortcut.prefix, right.shortcut.prefix) &&
++    sameStroke(left.shortcut, right.shortcut) &&
+     sameWhenAst(left.whenAst, right.whenAst)
+   );
+ }
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2966,6 +2966,7 @@
+     showBranchMismatchBanner,
+     threadStatusLine,
+     shortcuts: threadLifecycleShortcuts,
++    canSettleShortcut,
+   } = useThreadLifecycle({
+     environmentId,
+     routeThreadKey,
+@@ -3391,6 +3392,7 @@
+   });
+
+   const findStepRef = useChatShortcuts({
++    canSettleShortcut,
+     enabled: activeThreadId !== null && !backgroundThread,
+     embedded,
+     composerElement: composerOverlayElement,

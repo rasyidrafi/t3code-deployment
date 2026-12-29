@@ -305,7 +305,7 @@ index 75c51d6a42..b6b1ccbe63 100644
    );
  }
 diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
-index 5579c7822a..dda90341b6 100644
+index 5579c7822a..f676455eec 100644
 --- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
 +++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
 @@ -49,6 +49,9 @@ const DevicePanel = lazyPanel(async () => ({
@@ -337,7 +337,7 @@ index 5579c7822a..dda90341b6 100644
 +            key={scopedThreadKey(threadRef)}
 +            environmentId={threadRef.environmentId}
 +            projectId={props.notesProjectId}
-+            threadId={threadRef.threadId}
++            target={props.composerDraftTarget}
 +          />
 +        </Suspense>
 +      );
@@ -369,15 +369,16 @@ index 7f0bce5ab7..f8d118713f 100644
      addSubagentsSurfaceStable,
 diff --git a/apps/web/src/components/notes/ProjectNotesPanel.tsx b/apps/web/src/components/notes/ProjectNotesPanel.tsx
 new file mode 100644
-index 0000000000..77172ef8d6
+index 0000000000..22ecf0ebbb
 --- /dev/null
 +++ b/apps/web/src/components/notes/ProjectNotesPanel.tsx
-@@ -0,0 +1,416 @@
-+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+@@ -0,0 +1,442 @@
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 +import { T, useGT, Var } from "gt-react";
 +import { ArrowLeft, NotebookPen, Paperclip, Plus, Search, Trash2 } from "lucide-react";
-+import { useState } from "react";
++import { useRef, useState } from "react";
 +
++import type { ComposerThreadTarget } from "../../composerDraftStore";
 +import { attachProjectNote } from "../../lib/attachProjectNote";
 +import ChatMarkdown from "../ChatMarkdown";
 +import {
@@ -397,22 +398,14 @@ index 0000000000..77172ef8d6
 +interface Props {
 +  environmentId: EnvironmentId;
 +  projectId: ProjectId;
-+  threadId: ThreadId;
-+}
-+
-+function noteSummary(content: string) {
-+  const [first = "", ...rest] = content.trim().split(/\r?\n/);
-+  return {
-+    title: first.replace(/^#{1,6}\s+/, "").trim(),
-+    preview: rest.join(" ").trim(),
-+  };
++  target: ComposerThreadTarget;
 +}
 +
 +export function ProjectNotesPanel(props: Props) {
 +  return <NotesBody key={projectNotesScopeKey(props.environmentId, props.projectId)} {...props} />;
 +}
 +
-+function NotesBody({ environmentId, projectId, threadId }: Props) {
++function NotesBody({ environmentId, projectId, target }: Props) {
 +  const gt = useGT();
 +  const { state, session } = useProjectNotes(environmentId, projectId);
 +  const [search, setSearch] = useState("");
@@ -427,6 +420,9 @@ index 0000000000..77172ef8d6
 +  const id = state.selected;
 +  const server = state.notes.find((note) => note.id === id);
 +  const draft = id ? state.drafts[id] : undefined;
++  const titleRef = useRef<HTMLInputElement>(null);
++  const bodyRef = useRef<HTMLTextAreaElement>(null);
++  const title = draft?.title ?? server?.title ?? "";
 +  const content = draft?.content ?? server?.content ?? "";
 +  const hasEditor = Boolean(id && (draft || server));
 +  const conflict = Boolean(draft && state.loaded && noteConflict(draft, state.notes));
@@ -437,6 +433,7 @@ index 0000000000..77172ef8d6
 +      .map((item) => ({ ...item, updatedAt: "" })),
 +    ...state.notes.map((note) => ({
 +      ...note,
++      title: state.drafts[note.id]?.title ?? note.title,
 +      content: state.drafts[note.id]?.content ?? note.content,
 +    })),
 +  ]
@@ -445,7 +442,12 @@ index 0000000000..77172ef8d6
 +        Number(Boolean(state.drafts[b.id])) - Number(Boolean(state.drafts[a.id])) ||
 +        b.updatedAt.localeCompare(a.updatedAt),
 +    )
-+    .filter((note) => !query || note.content.toLocaleLowerCase().includes(query));
++    .filter(
++      (note) =>
++        !query ||
++        note.title?.toLocaleLowerCase().includes(query) ||
++        note.content.toLocaleLowerCase().includes(query),
++    );
 +
 +  function open(noteId: string | null) {
 +    setPreview(false);
@@ -483,6 +485,7 @@ index 0000000000..77172ef8d6
 +            setPreview(false);
 +            setFeedback(undefined);
 +            session.add();
++            requestAnimationFrame(() => titleRef.current?.focus());
 +          }}
 +        >
 +          <Plus /> <T>New note</T>
@@ -535,7 +538,6 @@ index 0000000000..77172ef8d6
 +            {notes.length > 0 ? (
 +              <ul className="space-y-1.5">
 +                {notes.map((note) => {
-+                  const summary = noteSummary(note.content);
 +                  const local = state.drafts[note.id];
 +                  const attention =
 +                    state.saveErrors[note.id] ||
@@ -549,10 +551,10 @@ index 0000000000..77172ef8d6
 +                        className="block w-full min-w-0 rounded-md border border-border/60 bg-card/50 px-2.5 py-2 text-start transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-ring aria-current:border-ring/40 aria-current:bg-accent/65"
 +                      >
 +                        <span className="block truncate text-xs font-medium">
-+                          {summary.title || gt`Untitled note`}
++                          {note.title?.trim() || gt`Untitled note`}
 +                        </span>
 +                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-+                          {summary.preview || gt`No additional text`}
++                          {note.content.trim() || gt`No additional text`}
 +                        </span>
 +                        {local && (
 +                          <span
@@ -611,7 +613,7 @@ index 0000000000..77172ef8d6
 +                disabled={!content.trim() || state.deleting === id}
 +                onClick={() => {
 +                  try {
-+                    attachProjectNote({ environmentId, threadId, content });
++                    attachProjectNote({ target, content, title });
 +                    setFeedback({ id, message: gt`Attached to chat.` });
 +                  } catch (error) {
 +                    setFeedback({
@@ -636,8 +638,8 @@ index 0000000000..77172ef8d6
 +                onClick={() =>
 +                  setDeleteTarget({
 +                    id,
-+                    revision: server?.revision ?? 0,
-+                    title: noteSummary(content).title || gt`Untitled note`,
++                    revision: server?.revision ?? draft?.revision ?? 0,
++                    title: title.trim() || gt`Untitled note`,
 +                  })
 +                }
 +              >
@@ -645,6 +647,14 @@ index 0000000000..77172ef8d6
 +              </Button>
 +            </div>
 +
++            {state.incompatible[id] && (
++              <p role="alert" className="px-3 py-2 text-xs text-destructive">
++                <T>
++                  This server did not save the note title. Your draft was kept. Update the server
++                  before retrying.
++                </T>
++              </p>
++            )}
 +            {conflict && (
 +              <div
 +                role="alert"
@@ -676,6 +686,21 @@ index 0000000000..77172ef8d6
 +                </div>
 +              </div>
 +            )}
++            <input
++              ref={titleRef}
++              aria-label={gt`Note title`}
++              placeholder={preview ? gt`Untitled note` : gt`Note title`}
++              className="w-full shrink-0 border-b border-border/60 bg-transparent px-3 py-3 text-lg font-semibold outline-none placeholder:text-muted-foreground/75 focus:border-ring"
++              value={title}
++              readOnly={preview || state.deleting === id}
++              onChange={(event) => session.edit(id, content, event.target.value)}
++              onKeyDown={(event) => {
++                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
++                  event.preventDefault();
++                  bodyRef.current?.focus();
++                }
++              }}
++            />
 +            {preview ? (
 +              <div className="min-h-0 flex-1 overflow-auto px-3 py-3 text-sm">
 +                {content.trim() ? (
@@ -693,12 +718,13 @@ index 0000000000..77172ef8d6
 +              </div>
 +            ) : (
 +              <textarea
++                ref={bodyRef}
 +                aria-label={gt`Note Markdown`}
-+                placeholder={`${gt`# Note title`}\n\n${gt`Write your note in Markdown…`}`}
++                placeholder={gt`Write your note in Markdown…`}
 +                className="min-h-0 w-full flex-1 resize-none bg-transparent p-3 font-mono text-sm leading-relaxed outline-none placeholder:text-muted-foreground/75"
 +                value={content}
 +                readOnly={state.deleting === id}
-+                onChange={(event) => session.edit(id, event.target.value)}
++                onChange={(event) => session.edit(id, event.target.value, title)}
 +              />
 +            )}
 +            <footer className="flex shrink-0 flex-wrap items-center gap-x-2 border-t border-border/60 px-3 py-1.5 text-2xs text-muted-foreground">
@@ -712,14 +738,14 @@ index 0000000000..77172ef8d6
 +                      : state.saveErrors[id]
 +                        ? gt`Couldn't save · draft retained`
 +                        : draft
-+                          ? draft.revision === 0 && !content.trim()
++                          ? draft.revision === 0 && !title.trim() && !content.trim()
 +                            ? gt`New draft`
 +                            : gt`Unsaved changes`
 +                          : gt`Saved`}
 +              </span>
 +              {!conflict &&
 +                draft &&
-+                (draft.revision > 0 || content.trim() || state.saveErrors[id]) &&
++                (draft.revision > 0 || title.trim() || content.trim() || state.saveErrors[id]) &&
 +                state.saving !== id &&
 +                state.deleting !== id && (
 +                  <Button size="micro" variant="ghost" onClick={() => void session.flush(id)}>
@@ -791,10 +817,10 @@ index 0000000000..77172ef8d6
 +}
 diff --git a/apps/web/src/components/notes/projectNotesSession.test.ts b/apps/web/src/components/notes/projectNotesSession.test.ts
 new file mode 100644
-index 0000000000..03bc590aed
+index 0000000000..0db60f5c51
 --- /dev/null
 +++ b/apps/web/src/components/notes/projectNotesSession.test.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,228 @@
 +import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 +import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 +
@@ -836,7 +862,7 @@ index 0000000000..03bc590aed
 +    }),
 +  };
 +  const create = (key = "scope") => createNotesSession(api, projectId, key, () => storage);
-+  return { api, notes, create, session: create() };
++  return { api, notes, storage, create, session: create() };
 +}
 +
 +afterEach(() => {
@@ -844,6 +870,68 @@ index 0000000000..03bc590aed
 +});
 +
 +describe("project notes session", () => {
++  it("does not let another tab overwrite offline edits, even to the same note", async () => {
++    vi.useFakeTimers();
++    const { session, create } = fixture();
++    const id = session.add();
++    session.edit(id, "base");
++    await session.flush(id);
++    const other = create();
++    await other.refresh();
++    session.edit(id, "offline A");
++    other.select(id);
++    expect(create().snapshot().drafts[id]?.content).toBe("offline A");
++    other.edit(id, "offline B");
++    expect(
++      Object.values(create().snapshot().drafts)
++        .map((d) => d.content)
++        .sort(),
++    ).toEqual(["offline A", "offline B"]);
++  });
++  it("retains a title stripped by an older server and lets a retry use the returned revision", async () => {
++    const { session, api, create } = fixture();
++    const id = session.add();
++    session.edit(id, "", "Important");
++    api.save.mockImplementationOnce(async (input) => ({
++      projectId,
++      id,
++      content: input.content,
++      revision: 1,
++      createdAt: "now",
++      updatedAt: "now",
++    }));
++    await session.flush(id);
++    expect(session.snapshot().incompatible[id]).toBe(true);
++    expect(create().snapshot().drafts[id]).toMatchObject({ title: "Important", revision: 1 });
++  });
++  it("migrates old recovery and deletes against its real revision before refresh", async () => {
++    const { storage, create, api } = fixture();
++    storage.setItem(
++      "scope",
++      JSON.stringify({
++        selected: "x",
++        drafts: { x: { id: "x", content: "# Tasks\r\n\r\nEdited", revision: 2 } },
++      }),
++    );
++    const session = create();
++    expect(session.snapshot().drafts.x).toMatchObject({ title: "Tasks", content: "Edited" });
++    expect(await session.remove("x", 0)).toBe(false);
++    expect(api.remove).toHaveBeenCalledWith({ projectId, id: "x", revision: 2 });
++    expect(create().snapshot().drafts.x?.content).toBe("Edited");
++  });
++  it("recovers a title-only edit without changing the Markdown", async () => {
++    const { session, create, notes } = fixture();
++    const id = session.add();
++    session.edit(id, "# Body", "First");
++    await session.flush(id);
++    session.edit(id, "# Body", "Renamed");
++    const restored = create();
++    await restored.refresh();
++    await restored.flush(id);
++    expect(notes.get(id)).toMatchObject({ title: "Renamed", content: "# Body", revision: 2 });
++    await session.refresh();
++  });
++
 +  it("recognizes a committed save even if its response was lost", async () => {
 +    const { api, notes, session } = fixture();
 +    const id = session.add();
@@ -963,10 +1051,10 @@ index 0000000000..03bc590aed
 +});
 diff --git a/apps/web/src/components/notes/projectNotesSession.ts b/apps/web/src/components/notes/projectNotesSession.ts
 new file mode 100644
-index 0000000000..d4204a4142
+index 0000000000..d7ec995a4b
 --- /dev/null
 +++ b/apps/web/src/components/notes/projectNotesSession.ts
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,351 @@
 +import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 +
 +import type { ProjectNote, projectNotesApi } from "../../lib/projectNotesApi";
@@ -974,6 +1062,7 @@ index 0000000000..d4204a4142
 +
 +interface Draft {
 +  id: string;
++  title?: string;
 +  content: string;
 +  revision: number;
 +}
@@ -985,6 +1074,7 @@ index 0000000000..d4204a4142
 +  loaded: boolean;
 +  refreshError: boolean;
 +  saveErrors: Readonly<Record<string, boolean>>;
++  incompatible: Readonly<Record<string, boolean>>;
 +  saving: string | null;
 +  deleting: string | null;
 +  storageError: boolean;
@@ -1003,31 +1093,76 @@ index 0000000000..d4204a4142
 +  storageKey: string,
 +  storage: () => Storage = () => window.localStorage,
 +) {
-+  let recovery: Recovery = { drafts: {}, selected: null };
++  // Immutable keys let two tabs branch from the same revision without overwriting
++  // each other's work. A session retires only the exact snapshot it replaced.
++  const prefix = `${storageKey}:draft:`;
++  const snapshots = new Map<string, { key: string; draft: Draft }>();
++  const drafts: Record<string, Draft> = {};
++  let selected: string | null = null;
 +  let storageError = false;
-+  try {
-+    const raw = storage().getItem(storageKey);
-+    if (raw) {
-+      const saved = JSON.parse(raw) as Partial<Recovery>;
-+      recovery = {
-+        selected: typeof saved.selected === "string" ? saved.selected : null,
-+        drafts: Object.fromEntries(
-+          Object.entries(saved.drafts ?? {}).filter(
-+            ([id, draft]) =>
-+              draft?.id === id &&
-+              typeof draft.content === "string" &&
-+              Number.isSafeInteger(draft.revision) &&
-+              draft.revision >= 0,
-+          ),
-+        ),
-+      };
++  function recover(draft: Draft, key?: string) {
++    if (
++      !draft ||
++      typeof draft.id !== "string" ||
++      typeof draft.content !== "string" ||
++      (draft.title !== undefined && typeof draft.title !== "string") ||
++      !Number.isSafeInteger(draft.revision) ||
++      draft.revision < 0
++    )
++      return;
++    if (!key && draft.title === undefined) {
++      const heading = /^#[ \t]+([^\r\n]+)(?:\r?\n(?:\r?\n)?|$)/.exec(draft.content);
++      if (heading?.[1]?.trim())
++        draft = {
++          ...draft,
++          title: heading[1].trim(),
++          content: draft.content.slice(heading[0].length),
++        };
 +    }
++    if (Object.hasOwn(drafts, draft.id)) {
++      // Preserve a concurrent version as a separate unsaved copy.
++      draft = { ...draft, id: randomUUID(), revision: 0 };
++    }
++    drafts[draft.id] = draft;
++    if (key) snapshots.set(draft.id, { key, draft });
++  }
++  function persistSnapshots(current: Recovery) {
++    const db = storage();
++    for (const draft of Object.values(current.drafts)) {
++      const previous = snapshots.get(draft.id);
++      if (previous?.draft === draft) continue;
++      const key = prefix + randomUUID();
++      db.setItem(key, JSON.stringify(draft));
++      snapshots.set(draft.id, { key, draft });
++      if (previous) db.removeItem(previous.key);
++    }
++    for (const [id, previous] of snapshots) {
++      if (Object.hasOwn(current.drafts, id)) continue;
++      db.removeItem(previous.key);
++      snapshots.delete(id);
++    }
++    db.setItem(storageKey, JSON.stringify({ selected: current.selected }));
++  }
++  try {
++    const db = storage();
++    const saved = JSON.parse(db.getItem(storageKey) ?? "{}") as Partial<Recovery>;
++    selected = typeof saved.selected === "string" ? saved.selected : null;
++    for (const [id, draft] of Object.entries(saved.drafts ?? {})) {
++      if (draft?.id === id) recover(draft);
++    }
++    for (let i = 0; i < db.length; i++) {
++      const key = db.key(i);
++      if (key?.startsWith(prefix)) recover(JSON.parse(db.getItem(key) ?? "null"), key);
++    }
++    if (saved.drafts) persistSnapshots({ drafts, selected });
 +  } catch {
 +    storageError = true;
 +  }
 +
 +  let state: NotesSnapshot = {
-+    ...recovery,
++    drafts,
++    selected,
++    incompatible: {},
 +    storageError,
 +    notes: [],
 +    loaded: false,
@@ -1046,10 +1181,7 @@ index 0000000000..d4204a4142
 +    state = { ...state, ...update };
 +    if (persist) {
 +      try {
-+        storage().setItem(
-+          storageKey,
-+          JSON.stringify({ drafts: state.drafts, selected: state.selected } satisfies Recovery),
-+        );
++        persistSnapshots(state);
 +        state.storageError = false;
 +      } catch {
 +        state.storageError = true;
@@ -1085,7 +1217,12 @@ index 0000000000..d4204a4142
 +      for (const note of notes) {
 +        // A request may have reached the server even if its response never reached this client.
 +        const draft = drafts[note.id];
-+        if (draft && draft.content === note.content && note.revision >= draft.revision) {
++        if (
++          draft &&
++          (draft.title ?? "") === (note.title ?? "") &&
++          draft.content === note.content &&
++          note.revision >= draft.revision
++        ) {
 +          delete drafts[note.id];
 +          delete saveErrors[note.id];
 +          clearTimer(note.id);
@@ -1115,14 +1252,37 @@ index 0000000000..d4204a4142
 +      if (!draft || state.deleting === id) return;
 +      if (state.loaded && noteConflict(draft, state.notes)) return;
 +      // Don't create an empty record merely because the user opened a blank editor.
-+      if (draft.revision === 0 && !draft.content.trim() && !allowEmpty && !state.saveErrors[id])
++      if (
++        draft.revision === 0 &&
++        !draft.title?.trim() &&
++        !draft.content.trim() &&
++        !allowEmpty &&
++        !state.saveErrors[id]
++      )
 +        return;
-+      publish({ saving: id, saveErrors: { ...state.saveErrors, [id]: false } });
++      publish({
++        saving: id,
++        incompatible: { ...state.incompatible, [id]: false },
++        saveErrors: { ...state.saveErrors, [id]: false },
++      });
 +      try {
 +        const saved = await api.save({ projectId, ...draft });
 +        const current = state.drafts[id];
++        if (current && (saved.title ?? "") !== (draft.title ?? "")) {
++          clearTimer(id);
++          publish(
++            {
++              drafts: { ...state.drafts, [id]: { ...current, revision: saved.revision } },
++              notes: [...state.notes.filter((note) => note.id !== id), saved],
++              saveErrors: { ...state.saveErrors, [id]: true },
++              incompatible: { ...state.incompatible, [id]: true },
++            },
++            true,
++          );
++          return;
++        }
 +        const drafts = { ...state.drafts };
-+        if (current && current.content !== draft.content) {
++        if (current && (current.content !== draft.content || current.title !== draft.title)) {
 +          drafts[id] = { ...current, revision: saved.revision };
 +        } else {
 +          clearTimer(id);
@@ -1144,6 +1304,7 @@ index 0000000000..d4204a4142
 +      if (
 +        previous?.revision === 0 &&
 +        !previous.content &&
++        !previous.title &&
 +        state.saving !== previous.id &&
 +        !queued.has(previous.id) &&
 +        !state.saveErrors[previous.id]
@@ -1156,11 +1317,21 @@ index 0000000000..d4204a4142
 +    publish({ selected: id }, true);
 +  }
 +
-+  function add(content?: string) {
++  function add(content?: string, title?: string) {
 +    const id = randomUUID();
 +    select(id);
 +    publish(
-+      { drafts: { ...state.drafts, [id]: { id, content: content ?? "", revision: 0 } } },
++      {
++        drafts: {
++          ...state.drafts,
++          [id]: {
++            id,
++            ...(title !== undefined ? { title } : {}),
++            content: content ?? "",
++            revision: 0,
++          },
++        },
++      },
 +      true,
 +    );
 +    if (content !== undefined) void flush(id, true);
@@ -1182,12 +1353,21 @@ index 0000000000..d4204a4142
 +    flushPending() {
 +      for (const id of pending.keys()) void flush(id);
 +    },
-+    edit(id: string, content: string) {
++    edit(id: string, content: string, title?: string) {
 +      if (state.deleting === id) return;
-+      const revision =
-+        state.drafts[id]?.revision ?? state.notes.find((note) => note.id === id)?.revision;
-+      if (revision === undefined) return;
-+      publish({ drafts: { ...state.drafts, [id]: { id, content, revision } } }, true);
++      const current = state.drafts[id] ?? state.notes.find((note) => note.id === id);
++      if (!current) return;
++      const { revision } = current;
++      title ??= current.title;
++      publish(
++        {
++          drafts: {
++            ...state.drafts,
++            [id]: { id, ...(title !== undefined ? { title } : {}), content, revision },
++          },
++        },
++        true,
++      );
 +      clearTimer(id);
 +      pending.set(
 +        id,
@@ -1197,7 +1377,7 @@ index 0000000000..d4204a4142
 +    saveCopy(id: string) {
 +      const draft = state.drafts[id];
 +      if (!draft || state.saving === id || !noteConflict(draft, state.notes)) return;
-+      const copy = add(draft.content);
++      const copy = add(draft.content, draft.title);
 +      dropDraft(id, copy);
 +    },
 +    discard(id: string) {
@@ -1211,7 +1391,8 @@ index 0000000000..d4204a4142
 +      let removed = false;
 +      await enqueue(async () => {
 +        try {
-+          if (revision !== 0) await api.remove({ projectId, id, revision });
++          const expected = revision || state.drafts[id]?.revision || 0;
++          if (expected !== 0) await api.remove({ projectId, id, revision: expected });
 +          publish({ notes: state.notes.filter((note) => note.id !== id) });
 +          dropDraft(id, state.selected === id ? null : state.selected);
 +          removed = true;
@@ -1227,10 +1408,10 @@ index 0000000000..d4204a4142
 +}
 diff --git a/apps/web/src/components/notes/useProjectNotes.ts b/apps/web/src/components/notes/useProjectNotes.ts
 new file mode 100644
-index 0000000000..2c0a7f56af
+index 0000000000..21a3826d42
 --- /dev/null
 +++ b/apps/web/src/components/notes/useProjectNotes.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,64 @@
 +import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 +import { useEffect, useState, useSyncExternalStore } from "react";
 +
@@ -1266,7 +1447,12 @@ index 0000000000..2c0a7f56af
 +    const flush = () => session.flushPending();
 +    const warn = (event: BeforeUnloadEvent) => {
 +      const current = session.snapshot();
-+      if (!current.storageError || !Object.values(current.drafts).some((draft) => draft.content)) {
++      if (
++        !current.storageError ||
++        !Object.values(current.drafts).some(
++          (draft) => draft.revision > 0 || draft.title || draft.content,
++        )
++      ) {
 +        return;
 +      }
 +      event.preventDefault();
@@ -1292,34 +1478,60 @@ index 0000000000..2c0a7f56af
 +}
 diff --git a/apps/web/src/lib/attachProjectNote.ts b/apps/web/src/lib/attachProjectNote.ts
 new file mode 100644
-index 0000000000..ac38af73a6
+index 0000000000..73a6bd0132
 --- /dev/null
 +++ b/apps/web/src/lib/attachProjectNote.ts
-@@ -0,0 +1,25 @@
-+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+@@ -0,0 +1,51 @@
++import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 +
-+import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
++import {
++  type ComposerThreadTarget,
++  resolveLiveComposerDraftTarget,
++  useComposerDraftStore,
++} from "../composerDraftStore";
 +import { readThreadShell } from "../state/entities";
++import { randomUUID } from "./utils";
 +
-+/** Append to the thread's regular draft, not a pending answer or queued-message edit. */
++/** Snapshot into the same target the visible composer is editing, including queued runs. */
 +export function attachProjectNote({
-+  environmentId,
-+  threadId,
++  target: requested,
 +  content,
-+}: ScopedThreadRef & { content: string }): void {
++  title,
++}: {
++  target: ComposerThreadTarget;
++  content: string;
++  title: string;
++}): void {
 +  if (!content.trim()) throw new Error("This note is empty.");
-+
-+  const target = scopeThreadRef(environmentId, threadId);
-+  const store = useComposerDraftStore.getState();
-+  if (!readThreadShell(target) && !store.getDraftSessionByRef(target)) {
-+    throw new Error("The target chat is unavailable.");
++  const target = resolveLiveComposerDraftTarget(requested);
++  if (!target || (typeof target !== "string" && !readThreadShell(target))) {
++    throw new Error("The target chat draft is unavailable.");
 +  }
-+  const prompt = readComposerDraftPrompt(target);
-+  if (prompt === null) throw new Error("The target chat draft is unavailable.");
-+
-+  const separator = !prompt || prompt.endsWith("\n\n") ? "" : prompt.endsWith("\n") ? "\n" : "\n\n";
-+  store.setPrompt(target, prompt + separator + content);
++  const store = useComposerDraftStore.getState();
++  const id = randomUUID();
++  const name = Array.from(
++    title
++      .trim()
++      .replace(/[\\/:*?"<>|]/g, "-")
++      .replace(/\.md$/i, ""),
++  )
++    .slice(0, 60)
++    .join("")
++    .replace(/[. ]+$/, "");
++  const file = new File([content], `${name || `note-${id.slice(0, 8)}`}.md`, {
++    type: "text/markdown",
++  });
++  if (file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
++    throw new Error("This note exceeds the file attachment size limit.");
++  }
++  const result = store.addFiles(
++    target,
++    [{ type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file }],
++    { appendReference: true, allowDuplicates: true },
++  );
++  if (!result.committedIds.includes(id)) {
++    throw new Error("Could not attach this note. Check the chat's attachment limit.");
++  }
 +}
 diff --git a/apps/web/src/rightPanelStore.test.ts b/apps/web/src/rightPanelStore.test.ts
 index 2ce1f4f775..2a00efa6a6 100644

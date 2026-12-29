@@ -25,14 +25,15 @@ index a45e39aab0..dd91a21689 100644
    [WS_METHODS.scheduledTasksSetEnabled]: "scheduledTasks",
    [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",
 diff --git a/apps/server/src/persistence/Migrations.ts b/apps/server/src/persistence/Migrations.ts
-index 6231de0420..855b0cc465 100644
+index 6231de0420..f9b0bfae65 100644
 --- a/apps/server/src/persistence/Migrations.ts
 +++ b/apps/server/src/persistence/Migrations.ts
-@@ -530,6 +530,7 @@ const migrationEntries = [
+@@ -530,6 +530,8 @@ const migrationEntries = [
      () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
    ],
    [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
 +  [186, "ProjectNotes", () => import("./Migrations/186_ProjectNotes.ts")],
++  [187, "ProjectNoteTitles", () => import("./Migrations/187_ProjectNoteTitles.ts")],
  ] as const;
  
  export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -59,12 +60,34 @@ index 0000000000..997bf680f3
 +    )
 +  `;
 +});
+diff --git a/apps/server/src/persistence/Migrations/187_ProjectNoteTitles.ts b/apps/server/src/persistence/Migrations/187_ProjectNoteTitles.ts
+new file mode 100644
+index 0000000000..5d855fc564
+--- /dev/null
++++ b/apps/server/src/persistence/Migrations/187_ProjectNoteTitles.ts
+@@ -0,0 +1,16 @@
++import * as Effect from "effect/Effect";
++import * as SqlClient from "effect/sql/SqlClient";
++
++export default Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`ALTER TABLE project_notes ADD COLUMN title TEXT NOT NULL DEFAULT ''`;
++  const rows = yield* sql<{ rowid: number; content: string }>`
++    SELECT rowid, content FROM project_notes WHERE content LIKE '#%'
++  `;
++  for (const row of rows) {
++    const heading = /^#[ \t]+([^\r\n]+)(?:\r?\n(?:\r?\n)?|$)/.exec(row.content);
++    if (!heading?.[1]?.trim()) continue;
++    yield* sql`UPDATE project_notes SET title = ${heading[1].trim()},
++      content = ${row.content.slice(heading[0].length)} WHERE rowid = ${row.rowid}`;
++  }
++});
 diff --git a/apps/server/src/persistence/ProjectNotes.test.ts b/apps/server/src/persistence/ProjectNotes.test.ts
 new file mode 100644
-index 0000000000..7dd153d7a1
+index 0000000000..0ccc78ff7d
 --- /dev/null
 +++ b/apps/server/src/persistence/ProjectNotes.test.ts
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,117 @@
 +import { assert, it } from "@effect/vitest";
 +import { ProjectId } from "@t3tools/contracts/baseSchemas";
 +import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -75,12 +98,14 @@ index 0000000000..7dd153d7a1
 +import * as SqlClient from "effect/sql/SqlClient";
 +
 +import { runMigrations } from "./Migrations.ts";
++import createNotes from "./Migrations/186_ProjectNotes.ts";
++import addTitles from "./Migrations/187_ProjectNoteTitles.ts";
 +import * as ProjectNotes from "./ProjectNotes.ts";
 +
 +const projectId = ProjectId.make("project-notes-test");
 +const otherProjectId = ProjectId.make("other-project-notes-test");
 +const id = "6dc69868-9537-4c95-91bf-ee70a7e604ce";
-+const draft = { projectId, id, content: "# Notes\n", revision: 0 };
++const draft = { projectId, id, title: "Tasks", content: "# Notes\n", revision: 0 };
 +
 +const setup = Effect.gen(function* () {
 +  const sql = yield* SqlClient.SqlClient;
@@ -102,12 +127,14 @@ index 0000000000..7dd153d7a1
 +      const { notes } = yield* setup;
 +      assert.deepEqual(yield* notes.list(projectId), []);
 +      const created = yield* notes.save(draft);
++      assert.strictEqual(created.title, draft.title);
 +      assert.strictEqual(created.content, draft.content);
 +      assert.strictEqual(created.revision, 1);
 +      assert.strictEqual(created.createdAt, created.updatedAt);
 +      assert.strictEqual((yield* Effect.flip(notes.save(draft))).reason, "revision-conflict");
 +
-+      const updated = yield* notes.save({ ...created, content: "updated" });
++      const updated = yield* notes.save({ ...created, title: "Renamed", content: "updated" });
++      assert.strictEqual(updated.title, "Renamed");
 +      assert.strictEqual(updated.revision, 2);
 +      assert.strictEqual(updated.createdAt, created.createdAt);
 +      assert.strictEqual((yield* Effect.flip(notes.save(created))).reason, "revision-conflict");
@@ -160,9 +187,27 @@ index 0000000000..7dd153d7a1
 +    assert.deepEqual(yield* notes.list(otherProjectId), [other]);
 +  }).pipe(Effect.provide(memory)),
 +);
++
++it.effect("extracts only a leading level-one heading from legacy notes", () =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    yield* createNotes;
++    for (const [key, content] of [
++      ["a", "# Tasks\r\n\r\nBody"],
++      ["b", "Plain text\n# Heading"],
++    ] as const) {
++      yield* sql`INSERT INTO project_notes VALUES ('p', ${key}, ${content}, 1, 'now', 'now')`;
++    }
++    yield* addTitles;
++    assert.deepEqual(yield* sql`SELECT title, content FROM project_notes ORDER BY id`, [
++      { title: "Tasks", content: "Body" },
++      { title: "", content: "Plain text\n# Heading" },
++    ]);
++  }).pipe(Effect.provide(memory)),
++);
 diff --git a/apps/server/src/persistence/ProjectNotes.ts b/apps/server/src/persistence/ProjectNotes.ts
 new file mode 100644
-index 0000000000..e4bf7541fb
+index 0000000000..e32ae32618
 --- /dev/null
 +++ b/apps/server/src/persistence/ProjectNotes.ts
 @@ -0,0 +1,105 @@
@@ -186,7 +231,7 @@ index 0000000000..e4bf7541fb
 +
 +export function make(sql: SqlClient.SqlClient) {
 +  const columns = sql`
-+    id, project_id AS "projectId", content, revision,
++    id, project_id AS "projectId", title, content, revision,
 +    created_at AS "createdAt", updated_at AS "updatedAt"
 +  `;
 +
@@ -236,20 +281,20 @@ index 0000000000..e4bf7541fb
 +        ORDER BY created_at DESC, id DESC
 +      `,
 +      ),
-+    save: ({ projectId, id, content, revision }: SaveProjectNoteInput) =>
++    save: ({ projectId, id, title, content, revision }: SaveProjectNoteInput) =>
 +      forProject(
 +        projectId,
 +        Effect.gen(function* () {
 +          const now = DateTime.formatIso(yield* DateTime.now);
 +          const [note] = yield* revision === 0
 +            ? sql<ProjectNote>`
-+              INSERT INTO project_notes (project_id, id, content, revision, created_at, updated_at)
-+              VALUES (${projectId}, ${id}, ${content}, 1, ${now}, ${now})
++              INSERT INTO project_notes (project_id, id, title, content, revision, created_at, updated_at)
++              VALUES (${projectId}, ${id}, ${title ?? ""}, ${content}, 1, ${now}, ${now})
 +              ON CONFLICT (project_id, id) DO NOTHING
 +              RETURNING ${columns}
 +            `
 +            : sql<ProjectNote>`
-+              UPDATE project_notes SET content = ${content}, revision = revision + 1, updated_at = ${now}
++              UPDATE project_notes SET title = COALESCE(${title ?? null}, title), content = ${content}, revision = revision + 1, updated_at = ${now}
 +              WHERE project_id = ${projectId} AND id = ${id} AND revision = ${revision}
 +              RETURNING ${columns}
 +            `;
@@ -467,10 +512,10 @@ index e04f164e00..22060bef2a 100644
    [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
 diff --git a/packages/contracts/src/projectNotes.ts b/packages/contracts/src/projectNotes.ts
 new file mode 100644
-index 0000000000..a50951b26d
+index 0000000000..c0003ee997
 --- /dev/null
 +++ b/packages/contracts/src/projectNotes.ts
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,43 @@
 +import * as Schema from "effect/Schema";
 +
 +import { IsoDateTime, NonNegativeInt, ProjectId } from "./baseSchemas.ts";
@@ -481,6 +526,7 @@ index 0000000000..a50951b26d
 +export const ProjectNote = Schema.Struct({
 +  id: NoteId,
 +  projectId: ProjectId,
++  title: Schema.optionalKey(Schema.String),
 +  content: Schema.String,
 +  revision: StoredRevision,
 +  createdAt: IsoDateTime,
@@ -493,6 +539,7 @@ index 0000000000..a50951b26d
 +export const SaveProjectNoteInput = Schema.Struct({
 +  projectId: ProjectId,
 +  id: NoteId,
++  title: Schema.optionalKey(Schema.String),
 +  content: Schema.String,
 +  revision: NonNegativeInt,
 +});
