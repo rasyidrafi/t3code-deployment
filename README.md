@@ -1,6 +1,4 @@
-# Community Code — web + CLI
-
-Unofficial fork based on T3 Code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+# T3 Code web + CLI
 
 Use Node 26.15.1, pnpm 12.26.0 and Git on Linux. Clone this repository **without**
 `--recurse-submodules`, then run from the repository root:
