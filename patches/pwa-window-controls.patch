@@ -1,40 +1,90 @@
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c38..de62f5b0e4 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -213,6 +213,7 @@ import {
- } from "@t3tools/client-runtime/state/runtime";
+@@ -214,4 +214,5 @@
  import * as AsyncResult from "effect/reactivity/AsyncResult";
  import { isElectron } from "../env";
 +import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
  import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
  import { formatAssistantCitationForComposer } from "../composer-logic";
- import {
-@@ -625,6 +626,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
-   shell?.worktreePath ?? null;
-
+@@ -626,4 +627,7 @@
+ 
  export default function ChatView(props: ChatViewProps) {
-+  const hasTitleBar = useNativeTitlebarHeight() > 0 || isElectron;
++  const nativeTitlebarHeight = useNativeTitlebarHeight();
++  const hasTitleBar = nativeTitlebarHeight > 0 || isElectron;
++  const pwaWindowControlsActive = !isElectron && nativeTitlebarHeight > 0;
    const gt = useGT();
    const messages = useMessages();
-   const {
-@@ -4217,7 +4219,7 @@ export default function ChatView(props: ChatViewProps) {
-             data-chat-header
+@@ -1357,5 +1361,4 @@
+   const rightPanelControlsInPanel =
+     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
+-  const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
+   // What the panel draws, which outlives `rightPanelState` while the panel animates closed.
+   const renderedRightPanelState =
+@@ -1377,4 +1380,8 @@
+     !embedded && canMaximizeRightPanel && rightPanelState.maximized === true;
+   const inlineRightPanelOwnsTitleBar = rightPanelOpen && !shouldUsePlanSidebarSheet;
++  const controlsBesideThreadDetails =
++    pwaWindowControlsActive && inlineRightPanelOwnsTitleBar && !rightPanelMaximized;
++  const rightPanelControlsAtRoot =
++    rightPanelPresent && !shouldUsePlanSidebarSheet && !controlsBesideThreadDetails;
+   const [threadPanelPopoverHandle] = useState(PopoverCreateHandle);
+   const [chatCanvasStore] = useState(createChatCanvasStore);
+@@ -4160,5 +4167,5 @@
+   );
+   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
+-  const panelLayoutControls = (
++  const panelLayoutControls = controlsBesideThreadDetails ? null : (
+     <WorkspaceTitlebarControls
+       showMaximizeControl={!shouldUsePlanSidebarSheet}
+@@ -4218,5 +4225,5 @@
              className={cn(
                "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
 -              isElectron
 +              hasTitleBar
                  ? cn(
                      "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
-                     reserveTitleBarControlInset &&
-@@ -4228,6 +4230,6 @@ export default function ChatView(props: ChatViewProps) {
-               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+@@ -4229,5 +4236,5 @@
              )}
            >
 -            {isElectron && rightPanelControlsAtRoot ? (
 +            {hasTitleBar && rightPanelControlsAtRoot ? (
                <span
                  aria-hidden
+@@ -4236,5 +4243,7 @@
+             ) : null}
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+-            {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
++            {inlineRightPanelOwnsTitleBar && !controlsBesideThreadDetails
++              ? threadPanelHeaderControl
++              : null}
+             <ChatHeader
+               activeThreadEnvironmentId={activeThread.environmentId}
+@@ -4261,4 +4270,18 @@
+               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+             />
++            {controlsBesideThreadDetails ? (
++              <div className="flex h-full shrink-0 items-center" data-workspace-titlebar-controls>
++                <PanelLayoutControls
++                  {...panelToggleControlProps}
++                  afterThreadPanelControl={
++                    <RightPanelMaximizeControl
++                      maximized={rightPanelMaximized}
++                      onToggle={toggleRightPanelMaximizedStable}
++                      shortcutLabel={rightPanelMaximizeShortcutLabel}
++                    />
++                  }
++                />
++              </div>
++            ) : null}
+           </header>
+         )}
+@@ -4935,4 +4958,5 @@
+           threadRef={activeThreadRef}
+           sheet={shouldUsePlanSidebarSheet}
++          sharePwaTitlebar
+           workspaceLayoutElement={workspaceLayoutElement}
+           // `undefined` selects the hook's single app-wide key.
 diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
 --- a/apps/web/public/manifest.webmanifest
 +++ b/apps/web/public/manifest.webmanifest
@@ -61,26 +111,57 @@ diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/co
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
 --- a/apps/web/src/components/RightPanelTabs.tsx
 +++ b/apps/web/src/components/RightPanelTabs.tsx
-@@ -74,2 +74,3 @@
+@@ -73,4 +73,5 @@
+ 
  import { isElectron } from "~/env";
 +import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
  import type { DesktopPreviewOverlay } from "~/previewStateStore";
-@@ -1296,2 +1297,4 @@
+ import { linkedThreadTitle } from "~/linkedThreadSurface";
+@@ -146,4 +147,5 @@
+   inlineSize?: PreviewPanelInlineSize;
+   layoutControls?: ReactNode;
++  sharePwaTitlebar?: boolean;
+   selectionScope?: string | null;
+   surfaces: readonly RightPanelSurface[];
+@@ -1295,5 +1297,10 @@
+   const messages = useMessages();
    const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
 +  const overlayHeight = useNativeTitlebarHeight();
-+  const separateCaption = !isElectron && overlayHeight > 0 && props.mode === "inline";
++  const hasPwaCaption = !isElectron && overlayHeight > 0 && props.mode === "inline";
++  const ownsPwaTitleBar = hasPwaCaption && props.sharePwaTitlebar === true;
++  const separateCaption = hasPwaCaption && !ownsPwaTitleBar;
    const ownsDesktopTitleBar = isElectron && props.mode === "inline";
-@@ -1748,2 +1751,5 @@
++  const ownsNativeTitleBar = ownsDesktopTitleBar || ownsPwaTitleBar;
+   const browserProfiles = useBrowserDefaults().profiles;
+   const { resolvedTheme } = useTheme();
+@@ -1747,10 +1754,17 @@
+       }
      >
 +      {separateCaption && (
 +        <div aria-hidden className="drag-region shrink-0" style={{ height: overlayHeight }} />
 +      )}
        <div
-@@ -1751,3 +1757,3 @@
+         className={cn(
            "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
 -          props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+-          ownsDesktopTitleBar && "drag-region",
+-          ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
 +          props.mode === "inline" && !props.layoutControls && !separateCaption ? "pr-28" : "pr-3",
-           ownsDesktopTitleBar && "drag-region",
++          ownsNativeTitleBar && "drag-region",
++          // With the chat column hidden, the fixed panel buttons also occupy this row.
++          ownsNativeTitleBar &&
++            (ownsPwaTitleBar && props.maximized
++              ? "wco:pr-[calc(var(--workspace-native-controls-inset)+7rem)]"
++              : "wco:pr-(--workspace-native-controls-inset)"),
+           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+         )}
+@@ -1764,5 +1778,5 @@
+             className="min-w-0 flex-1"
+             data-drag-region-clipped-no-drag={
+-              ownsDesktopTitleBar && tabScrollState.hasOverflow ? "" : undefined
++              ownsNativeTitleBar && tabScrollState.hasOverflow ? "" : undefined
+             }
+             data-right-panel-tab-list
 diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
 index 7d073b30d9..2acc5d52c3 100644
 --- a/apps/web/src/appInit.tsx
@@ -179,3 +260,108 @@ index c89141730a..d6cd84f965 100644
 -      {isElectron ? <WorkspacePageHeader electron /> : null}
 +      <WorkspaceCaption electron={isElectron} />
        <Empty className="flex-1">
+diff --git a/apps/web/src/components/ChatView.windowControls.browser.test.tsx b/apps/web/src/components/ChatView.windowControls.browser.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/ChatView.windowControls.browser.test.tsx
+@@ -0,0 +1,100 @@
++import "~/index.css";
++import "~/components/ChatView";
++
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++import { syncDocumentWindowControlsOverlayClass } from "~/lib/windowControlsOverlay";
++import { useRightPanelStore } from "~/rightPanelStore";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { act } from "../../test/render";
++
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++it("moves the panel controls beside Thread Details only while the window controls overlay is active", async () => {
++  const thread = threadWithHistory("thread-wco-controls", 1);
++  using _environment = installFakeEnvironment([thread]);
++  await page.viewport(1400, 900);
++
++  const overlay = Object.assign(new EventTarget(), {
++    visible: false,
++    getTitlebarAreaRect: () => new DOMRect(0, 0, 1250, 40),
++  });
++  const original = Object.getOwnPropertyDescriptor(navigator, "windowControlsOverlay");
++  Object.defineProperty(navigator, "windowControlsOverlay", { configurable: true, value: overlay });
++  const root = document.documentElement;
++  const stopSync = syncDocumentWindowControlsOverlayClass();
++  const setOverlay = (visible: boolean) => {
++    overlay.visible = visible;
++    if (visible) root.style.setProperty("--workspace-native-controls-inset", "162px");
++    else root.style.removeProperty("--workspace-native-controls-inset");
++    overlay.dispatchEvent(new Event("geometrychange"));
++  };
++  try {
++    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++    const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
++    act(() => useRightPanelStore.getState().open(ref, "diff"));
++    const details = page.getByRole("button", { name: "Toggle thread details panel" });
++    const maximize = page.getByRole("button", { name: "Maximize panel" });
++    const terminal = page.getByRole("button", { name: "Toggle terminal drawer" });
++    const panel = page.getByRole("button", { name: "Toggle right panel" });
++    const group = (element: Element) => element.closest("[data-workspace-titlebar-controls]");
++    await expect.element(maximize).toBeVisible();
++    expect(group(maximize.element())).not.toBe(group(details.element()));
++    const initialPanel = group(panel.element());
++
++    act(() => setOverlay(true));
++    await vi.waitFor(() => {
++      expect(group(maximize.element())).toBe(group(details.element()));
++      expect(group(terminal.element())).toBe(group(details.element()));
++      expect(group(panel.element())).toBe(group(details.element()));
++      const tabbar = document.querySelector("[data-right-panel-tabbar]")!;
++      expect(getComputedStyle(tabbar).paddingRight).toBe("162px");
++      expect(tabbar.getBoundingClientRect().top).toBe(
++        document.querySelector("[data-chat-header]")!.getBoundingClientRect().top,
++      );
++    });
++    expect(Array.from(group(details.element())!.querySelectorAll("button"))).toEqual([
++      details.element(),
++      maximize.element(),
++      terminal.element(),
++      panel.element(),
++    ]);
++    await maximize.click();
++    const restore = page.getByRole("button", { name: "Restore panel size" });
++    await expect.element(restore).toBeVisible();
++    expect(restore.element().closest("[data-chat-header]")).toBeNull();
++    await restore.click();
++    await expect.element(maximize).toBeVisible();
++    expect(group(panel.element())).toBe(group(details.element()));
++
++    act(() => setOverlay(false));
++    await vi.waitFor(() => expect(group(panel.element())).not.toBe(group(details.element())));
++    expect(group(panel.element())?.className).toBe(initialPanel?.className);
++    act(() => setOverlay(true));
++    await vi.waitFor(() => expect(group(panel.element())).toBe(group(details.element())));
++    await panel.click();
++    await expect.element(panel).toHaveAttribute("aria-pressed", "false");
++  } finally {
++    stopSync();
++    root.classList.remove("wco");
++    root.style.removeProperty("--workspace-native-controls-inset");
++    if (original) Object.defineProperty(navigator, "windowControlsOverlay", original);
++    else Reflect.deleteProperty(navigator, "windowControlsOverlay");
++  }
++});

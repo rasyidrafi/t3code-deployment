@@ -86,7 +86,7 @@ index 4177fd2ffb..41ecda9121 100644
      registerCommands(
        { "workspace.focusNext": moveFocus(1), "workspace.focusPrevious": moveFocus(-1) },
 diff --git a/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx b/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
-index a4e8dac1ea..42d8388004 100644
+index a4e8dac1ea..8b86c626f2 100644
 --- a/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
 +++ b/apps/web/src/components/chat/useChatShortcuts.browser.test.tsx
 @@ -16,7 +16,9 @@ import { isEditableFocused } from "~/lib/editableFocus";
@@ -100,7 +100,20 @@ index a4e8dac1ea..42d8388004 100644
  import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
  import type { BranchToolbarHandle } from "../BranchToolbar";
  import type { ChatComposerHandle } from "./ChatComposer";
-@@ -75,6 +77,9 @@ const stopBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+@@ -70,11 +72,22 @@ function Launcher(props: { keys: string; received: string[] }) {
+ const stopBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+   (binding) => binding.command === "thread.stop",
+ );
++const focusBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(
++  (binding) => binding.command === "composer.focus",
++);
++const mod = () => (/^Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true });
++const press = (target: Element, key: string, modifiers: KeyboardEventInit = {}) =>
++  target.dispatchEvent(
++    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }),
++  );
+ 
+ // The chat's shortcut listener registers when the chat mounts, so a launcher that opens
  // later registers after it. Tests mount the chat first and add the launcher by rerendering.
  function Chat(props: {
    disabled?: boolean;
@@ -110,16 +123,23 @@ index a4e8dac1ea..42d8388004 100644
    composerKeys: string[];
    launcher?: { keys: string; received: string[] };
    finds?: string[];
-@@ -90,7 +95,7 @@ function Chat(props: {
+@@ -87,11 +100,14 @@ function Chat(props: {
+   contextReads?: string[];
+   copied?: string[];
+   previewFocus?: boolean;
++  withComposer?: boolean;
  }) {
++  const textarea = useRef<HTMLTextAreaElement>(null);
    useChatShortcuts({
      enabled: !props.disabled,
 -    keybindings: [
 +    keybindings: props.bindings ?? [
        ...stopBindings,
++      ...focusBindings,
        ctrl("f", "chat.find"),
        ctrl("m", "modelPicker.toggle", true),
-@@ -111,6 +116,7 @@ function Chat(props: {
+       ctrl("x", "thread.stop", true),
+@@ -111,6 +127,7 @@ function Chat(props: {
          (target.tagName === "TEXTAREA" || target.classList.contains("ProseMirror"));
        return {
          ...shortcutContext,
@@ -127,7 +147,13 @@ index a4e8dac1ea..42d8388004 100644
          previewFocus: props.previewFocus ?? shortcutContext.previewFocus,
          editableFocus: isEditableFocused(target),
          composerFocus: composer,
-@@ -133,6 +139,7 @@ function Chat(props: {
+@@ -128,11 +145,13 @@ function Chat(props: {
+         },
+         isModelPickerOpen: () => false,
+         toggleModelPicker: () => void props.toggles?.push("main"),
++        focusAtEnd: () => textarea.current?.focus(),
+       } as Partial<ChatComposerHandle> as ChatComposerHandle,
+     },
      branchToolbarRef: { current: null },
      closeThreadFind: () => void props.findCloses?.push("main"),
      commands: {
@@ -135,7 +161,139 @@ index a4e8dac1ea..42d8388004 100644
        "chat.find": () => void props.finds?.push("main"),
        "thread.copyReference": () => void props.copied?.push("main"),
        "thread.stop": () => void props.stops?.push("main"),
-@@ -715,3 +722,89 @@ it("does not type an IME processing key into the composer before composition sta
+@@ -142,7 +161,12 @@ function Chat(props: {
+     fallback: (command) =>
+       props.scriptsRan ? () => void props.scriptsRan?.push(command) : undefined,
+   });
+-  return props.launcher ? <Launcher {...props.launcher} /> : null;
++  return (
++    <>
++      {props.launcher && <Launcher {...props.launcher} />}
++      {props.withComposer && <textarea aria-label="Chat composer" ref={textarea} />}
++    </>
++  );
+ }
+ 
+ // router: false because the chat shortcuts and the launcher stand-in never navigate.
+@@ -200,6 +224,7 @@ it("reads no context for a key bound only to commands it does not run", async ()
+ 
+ const sideChatKeybindings: ResolvedKeybindingsConfig = [
+   ...stopBindings,
++  ...focusBindings,
+   ctrl("m", "modelPicker.toggle", true),
+   ctrl("x", "thread.stop", true),
+   ctrl("c", "thread.copyReference", true),
+@@ -220,10 +245,12 @@ function SideChat(props: {
+   findCloses?: string[];
+   queued?: string[];
+   copied?: string[];
++  enableFocusShortcut?: boolean;
+ }) {
++  const textarea = useRef<HTMLTextAreaElement>(null);
+   const [composerElement, setComposerElement] = useState<HTMLDivElement | null>(null);
+   useChatShortcuts({
+-    enabled: false,
++    enabled: props.enableFocusShortcut === true,
+     embedded: true,
+     composerElement,
+     keybindings: sideChatKeybindings,
+@@ -242,6 +269,7 @@ function SideChat(props: {
+       current: {
+         isModelPickerOpen: () => false,
+         toggleModelPicker: () => props.toggles.push("model"),
++        focusAtEnd: () => textarea.current?.focus(),
+       } as Partial<ChatComposerHandle> as ChatComposerHandle,
+     },
+     branchToolbarRef: { current: null },
+@@ -270,7 +298,7 @@ function SideChat(props: {
+             </MenuPopup>
+           </Menu>
+           <div ref={setComposerElement}>
+-            <textarea aria-label="Side chat composer" />
++            <textarea aria-label="Side chat composer" ref={textarea} />
+           </div>
+         </div>
+       </div>
+@@ -279,6 +307,78 @@ function SideChat(props: {
+   );
+ }
+ 
++it("focuses the composer with Mod+I and leaves the chord to the editor once focused", async () => {
++  await using screen = await render(
++    <>
++      <Chat composerKeys={[]} withComposer />
++      <button>Timeline</button>
++    </>,
++    options,
++  );
++  const timeline = screen.getByRole("button", { name: "Timeline" }).element() as HTMLElement;
++  const composer = screen.getByLabelText("Chat composer").element();
++  timeline.focus();
++  expect(press(timeline, "i", mod())).toBe(false);
++  expect(document.activeElement).toBe(composer);
++  expect(press(composer, "i", mod())).toBe(true);
++});
++
++it("keeps Mod+I available to a terminal, preview, or open dialog", async () => {
++  const chat = (terminalFocus = false, previewFocus = false, dialog = false) => (
++    <>
++      <Chat
++        composerKeys={[]}
++        withComposer
++        terminalFocus={terminalFocus}
++        previewFocus={previewFocus}
++      />
++      <button>Other surface</button>
++      {dialog && <div role="dialog" aria-modal="true" />}
++    </>
++  );
++  await using screen = await render(chat(true), options);
++  for (const state of [chat(true), chat(false, true), chat(false, false, true)]) {
++    await screen.rerender(state);
++    const surface = screen.getByRole("button").element() as HTMLElement;
++    surface.focus();
++    expect(press(surface, "i", mod())).toBe(true);
++    expect(document.activeElement).toBe(surface);
++  }
++});
++
++it("can rebind composer focus to a two-step shortcut", async () => {
++  const bindings = compileResolvedKeybindingsConfig([
++    { key: "ctrl+alt+q f", command: "composer.focus" },
++  ]);
++  await using screen = await render(
++    <>
++      <Chat composerKeys={[]} bindings={bindings} withComposer />
++      <button>Timeline</button>
++    </>,
++    options,
++  );
++  const timeline = screen.getByRole("button").element() as HTMLElement;
++  timeline.focus();
++  expect(press(timeline, "i", mod())).toBe(true);
++  expect(press(timeline, "q", { ctrlKey: true, altKey: true })).toBe(false);
++  expect(press(timeline, "f")).toBe(false);
++  expect(document.activeElement).toBe(screen.getByLabelText("Chat composer").element());
++});
++
++it("focuses the side chat composer from its own pane instead of the main composer", async () => {
++  await using screen = await render(
++    <>
++      <Chat composerKeys={[]} withComposer />
++      <SideChat toggles={[]} stops={[]} enableFocusShortcut />
++    </>,
++    options,
++  );
++  const timeline = screen.getByLabelText("Side chat timeline").element() as HTMLElement;
++  timeline.focus();
++  expect(press(timeline, "i", mod())).toBe(false);
++  expect(document.activeElement).toBe(screen.getByLabelText("Side chat composer").element());
++});
++
+ it("runs a side chat's composer chords only from its composer, and never thread.stop", async () => {
+   const toggles: string[] = [];
+   const stops: string[] = [];
+@@ -715,3 +815,89 @@ it("does not type an IME processing key into the composer before composition sta
    expect(key.defaultPrevented).toBe(false);
    expect(composerKeys).toEqual([]);
  });
@@ -226,7 +384,7 @@ index a4e8dac1ea..42d8388004 100644
 +  },
 +);
 diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
-index 667adabc93..ea6b5d4c44 100644
+index 667adabc93..1e3dfc56d1 100644
 --- a/apps/web/src/components/chat/useChatShortcuts.ts
 +++ b/apps/web/src/components/chat/useChatShortcuts.ts
 @@ -5,6 +5,7 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
@@ -245,24 +403,100 @@ index 667adabc93..ea6b5d4c44 100644
  import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
  import type { BranchToolbarHandle } from "../BranchToolbar";
  import { setThreadFindSelection } from "./threadFindStore";
-@@ -121,6 +123,7 @@ function selectedThreadFindQuery(doc: Document, threadKey: string): string {
-
+@@ -47,6 +49,7 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+ /** A side chat's own commands, run from anywhere in its pane. */
+ const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+   "chat.find",
++  "composer.focus",
+   "thread.copyReference",
+   "thread.toggleRead",
+   "thread.steerQueuedMessage",
+@@ -121,6 +124,7 @@ function selectedThreadFindQuery(doc: Document, threadKey: string): string {
+ 
  interface ChatShortcutsInput {
    readonly enabled: boolean;
 +  readonly canSettleShortcut?: (event: KeyboardEvent) => boolean;
    /**
     * A side chat inside another chat handles its pane's find and queue, composer chords, and
     * the popups it portals out via a capture listener on `window`, while keeping Escape find
-@@ -234,7 +237,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+@@ -206,6 +210,22 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     event.stopPropagation();
+     return true;
+   };
++  const canFocusComposer = (event: KeyboardEvent) => {
++    if (
++      !input.enabled ||
++      !input.composerRef.current ||
++      event.isComposing ||
++      event.keyCode === 229 ||
++      eventDocument(event).querySelector(OPEN_LAYER)
++    )
++      return false;
++    const { composerFocus, modelPickerOpen } = input.getShortcutContext(event.target);
++    return !composerFocus && !modelPickerOpen;
++  };
++  const focusComposer: ChatShortcutHandler = ({ event }) => {
++    if (!canFocusComposer(event)) return false;
++    input.composerRef.current?.focusAtEnd();
++  };
+   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+     if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
+       return;
+@@ -234,7 +254,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
        return cachedShortcutContext;
      };
-
+ 
 -    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
 +    if (!inSideChatPane && !isSequenceCompletion(event) && shouldTypeToFocusComposer(event)) {
        const shortcutContext = getShortcutContext();
        const claimsCiteSelection =
          (event.view?.document ?? document).querySelector(
-@@ -345,6 +348,39 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+@@ -259,7 +279,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       matchCommand: (candidate) =>
+         inSideChatPane
+           ? SIDE_CHAT_PANE_COMMANDS.has(candidate)
+-          : input.commands[candidate] !== undefined ||
++          : candidate === "composer.focus" ||
++            input.commands[candidate] !== undefined ||
+             COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
+             input.fallback(candidate) !== undefined,
+       readContext: getShortcutContext,
+@@ -280,9 +301,11 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     }
+     if (command === "thread.stop" && deferEscapeStop(event, doc)) return;
+     const run =
+-      input.commands[command] ??
+-      composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command] ??
+-      input.fallback(command);
++      command === "composer.focus"
++        ? focusComposer
++        : (input.commands[command] ??
++          composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command] ??
++          input.fallback(command));
+     if (!run) return;
+     if (!inSideChatPane) popupOwners.delete(doc);
+     const handled = run({ event, terminalFocusOwner });
+@@ -325,6 +348,9 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+   });
+   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
+     if (event.defaultPrevented || isCommandPaletteOpen(view)) return;
++    if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
++      return;
++    }
+     if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
+     if (handleFindShortcut(event)) return;
+     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
+@@ -333,7 +359,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       readContext: () => input.getShortcutContext(event.target),
+     });
+     let run: ChatShortcutHandler | undefined;
+-    if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
++    if (command === "composer.focus") run = focusComposer;
++    else if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
+     else if (
+       command &&
+       (isInsideComposerFloatingLayer(event.target) ||
+@@ -345,6 +372,41 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
      event.preventDefault();
      event.stopPropagation();
    });
@@ -286,11 +520,13 @@ index 667adabc93..ea6b5d4c44 100644
 +        !isSideChatCommandTarget(event.target)
 +      )
 +        return false;
++      if (command === "composer.focus") return canFocusComposer(event);
 +      return SIDE_CHAT_OWN_COMMANDS.has(command)
 +        ? !!input.commands[command]
 +        : COMPOSER_SHORTCUT_COMMANDS.has(command);
 +    }
 +    if (owner && !SIDE_CHAT_PANE_COMMANDS.has(command)) return false;
++    if (command === "composer.focus") return canFocusComposer(event);
 +    if (command === "thread.settle" && input.canSettleShortcut && !input.canSettleShortcut(event))
 +      return false;
 +    return (
@@ -302,7 +538,7 @@ index 667adabc93..ea6b5d4c44 100644
    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble find-dismissal listeners
    useEffect(() => {
      const pane = embedded
-@@ -368,9 +404,16 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+@@ -368,9 +430,16 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
      const onKeyDownCapture = (event: KeyboardEvent) =>
        pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
      const onKeyDown = (event: KeyboardEvent) => handleEscape(event);
@@ -358,18 +594,21 @@ index 87d6130307..048d6522d7 100644
      activeBranchMismatchKey,
      // A Stop that went unanswered needs the user; one in progress is the thread's work.
 diff --git a/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx b/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
-index 13a96d2aec..c9b9663bb7 100644
+index 13a96d2aec..6815ab0164 100644
 --- a/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
 +++ b/apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx
-@@ -46,6 +46,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
+@@ -46,8 +46,10 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
  }));
  // Mounting every default row takes seconds on a loaded CI runner and timed these tests out.
  const shownCommands = new Set([
 +  "commandPalette.toggle",
    "sidebar.toggle",
    "composer.sendBackground",
++  "composer.focus",
    "chat.citeSelection",
-@@ -160,3 +161,23 @@ it("re-enables Save when a When editor closes on an expression it could not pars
+   "terminal.toggle",
+ ]);
+@@ -160,3 +162,52 @@ it("re-enables Save when a When editor closes on an expression it could not pars
    await expect.element(expression).toHaveValue("terminalFocus");
    await expect.element(screen.getByRole("button", { name: "Save" })).toBeEnabled();
  });
@@ -393,19 +632,48 @@ index 13a96d2aec..c9b9663bb7 100644
 +    },
 +  );
 +});
++
++it("lets the user find and remap Composer: Focus Input without losing its focus conditions", async () => {
++  const mutate = vi.fn(async () => ({ _tag: "Success", value: [] }));
++  await vi.mocked(atomCommands.useAtomCommand).withImplementation(
++    () => mutate as never,
++    async () => {
++      await using screen = await render(<KeybindingsSettingsPanel />);
++      await userEvent.type(
++        screen.getByRole("searchbox", { name: "Search keybindings" }),
++        "focus input",
++      );
++      await screen
++        .getByRole("button", { name: /^Edit shortcut for Composer: Focus Input:/ })
++        .click();
++      await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
++      await screen.getByRole("button", { name: "Save" }).click();
++      const when = "((!composerFocus && !terminalFocus) && !previewFocus) && !modelPickerOpen";
++      expect(mutate).toHaveBeenLastCalledWith({
++        environmentId: "env",
++        input: {
++          command: "composer.focus",
++          key: expect.any(String),
++          when,
++          replace: { command: "composer.focus", key: "mod+i", when },
++        },
++      });
++    },
++  );
++});
 diff --git a/apps/web/src/components/settings/KeybindingsSettings.logic.ts b/apps/web/src/components/settings/KeybindingsSettings.logic.ts
-index 54efe73f4d..0df042f0cd 100644
+index 54efe73f4d..a97d033621 100644
 --- a/apps/web/src/components/settings/KeybindingsSettings.logic.ts
 +++ b/apps/web/src/components/settings/KeybindingsSettings.logic.ts
 @@ -108,7 +108,8 @@ function shortcutToKeybindingParts(shortcut: KeybindingShortcut): ReadonlyArray<
  }
-
+ 
  export function shortcutToKeybindingInput(shortcut: KeybindingShortcut): string {
 -  return shortcutToKeybindingParts(shortcut).join("+");
 +  const stroke = shortcutToKeybindingParts(shortcut).join("+");
 +  return shortcut.prefix ? `${shortcutToKeybindingInput(shortcut.prefix)} ${stroke}` : stroke;
  }
-
+ 
  export function whenAstToExpression(node: KeybindingWhenNode | undefined): string {
 @@ -275,6 +276,7 @@ const KEYBINDING_GROUPS = [
        "navigation",
@@ -423,6 +691,14 @@ index 54efe73f4d..0df042f0cd 100644
    "commandPalette.toggle": msg("Command Palette: Toggle"),
    "filePicker.toggle": msg("File Picker: Toggle"),
    "projectSearch.toggle": msg("Project Search: Toggle"),
+@@ -605,6 +608,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
+   "appearance.cycle": msg("Appearance: Cycle"),
+   "themeEditor.toggle": msg("Theme Editor: Toggle"),
+   "composer.stash": msg("Composer: Stash"),
++  "composer.focus": msg("Composer: Focus Input"),
+   "composer.host": msg("Composer: Host"),
+   "composer.cycleHost": msg("Composer: Cycle Host"),
+   "composer.effort": msg("Composer: Effort"),
 diff --git a/apps/web/src/components/settings/KeybindingsSettings.tsx b/apps/web/src/components/settings/KeybindingsSettings.tsx
 index a23471053e..5e0ceed06d 100644
 --- a/apps/web/src/components/settings/KeybindingsSettings.tsx
@@ -947,14 +1223,14 @@ index a29bb6efbb..dc9dba53d9 100644
 +  }),
 +);
 diff --git a/packages/contracts/src/keybindings.ts b/packages/contracts/src/keybindings.ts
-index 1b5636653f..6a45802e51 100644
+index 1b5636653f..5701f4046d 100644
 --- a/packages/contracts/src/keybindings.ts
 +++ b/packages/contracts/src/keybindings.ts
 @@ -1,3 +1,4 @@
 +import * as SchemaTransformation from "effect/SchemaTransformation";
  import * as Schema from "effect/Schema";
  import { ForwardCompatibleArray, TrimmedString } from "./baseSchemas.ts";
-
+ 
 @@ -89,6 +90,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
    "preview.zoomOut",
    "preview.resetZoom",
@@ -963,16 +1239,24 @@ index 1b5636653f..6a45802e51 100644
    "commandPalette.toggle",
    "filePicker.toggle",
    "projectSearch.toggle",
-@@ -170,7 +172,7 @@ const KeybindingShortcutKey = Schema.String.check(
+@@ -97,6 +99,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
+   "appearance.cycle",
+   "themeEditor.toggle",
+   "composer.stash",
++  "composer.focus",
+   "composer.sendAlternate",
+   "composer.sendBackground",
+   "composer.sendAndNewThread",
+@@ -170,7 +173,7 @@ const KeybindingShortcutKey = Schema.String.check(
    Schema.isMaxLength(MAX_KEYBINDING_VALUE_LENGTH),
  );
-
+ 
 -export const KeybindingShortcut = Schema.Struct({
 +const KeybindingStroke = Schema.Struct({
    key: KeybindingShortcutKey,
    metaKey: Schema.Boolean,
    ctrlKey: Schema.Boolean,
-@@ -178,6 +180,25 @@ export const KeybindingShortcut = Schema.Struct({
+@@ -178,6 +181,25 @@ export const KeybindingShortcut = Schema.Struct({
    altKey: Schema.Boolean,
    modKey: Schema.Boolean,
  });
@@ -996,15 +1280,28 @@ index 1b5636653f..6a45802e51 100644
 +  ),
 +);
  export type KeybindingShortcut = typeof KeybindingShortcut.Type;
-
+ 
  export const PreviewForwardedShortcut = Schema.Struct({
 diff --git a/packages/shared/src/keybindings.ts b/packages/shared/src/keybindings.ts
-index 00b5ebb9dd..26dba95782 100644
+index 00b5ebb9dd..207e2b9fd6 100644
 --- a/packages/shared/src/keybindings.ts
 +++ b/packages/shared/src/keybindings.ts
-@@ -198,6 +198,20 @@ function normalizeKeyToken(token: string): string {
+@@ -100,6 +100,12 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },
+   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
+   { key: "mod+s", command: "composer.stash", when: "!terminalFocus" },
++  // Mod+I inside the rich-text editor still toggles italic.
++  {
++    key: "mod+i",
++    command: "composer.focus",
++    when: "!composerFocus && !terminalFocus && !previewFocus && !modelPickerOpen",
++  },
+   {
+     key: "escape",
+     command: "thread.stop",
+@@ -198,6 +204,20 @@ function normalizeKeyToken(token: string): string {
  }
-
+ 
  export function parseKeybindingShortcut(value: string): KeybindingShortcut | null {
 +  // Keep spaces around '+' valid. Require a modified prefix so typing never starts a sequence.
 +  const [first, second, extra] = value
@@ -1023,10 +1320,10 @@ index 00b5ebb9dd..26dba95782 100644
    const rawTokens = value
      .toLowerCase()
      .split("+")
-@@ -487,18 +501,26 @@ function sameWhenAst(
+@@ -487,18 +507,26 @@ function sameWhenAst(
    }
  }
-
+ 
 +function sameStroke(left: KeybindingShortcut | undefined, right: KeybindingShortcut | undefined) {
 +  if (!left || !right) return left === right;
 +  return (

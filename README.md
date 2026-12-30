@@ -56,8 +56,9 @@ and platform runtime dependencies. Run with Node 26: `node bin.mjs serve`.
 ## Optional keyboard shortcuts
 
 In **Settings → Keybindings**, search for **Settings: Open**, **Model Picker: Toggle**
-(upstream default `Mod+Shift+M`), or **Thread: Settle**. No defaults are changed.
-`Mod` means Command on macOS and Ctrl elsewhere.
+(upstream default `Mod+Shift+M`), **Thread: Settle**, or **Composer: Focus Input**.
+`Mod` means Command on macOS and Ctrl elsewhere. `Mod+I` focuses the composer from
+elsewhere in the chat; inside the composer it still toggles italics.
 
 To assign a two-step shortcut, record a modified first key, release it, then press the
 second key within 800 ms. For example, `mod+k backspace` shares its first step with the
